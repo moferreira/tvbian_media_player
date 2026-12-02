@@ -29,6 +29,9 @@ class RadioTests(unittest.TestCase):
         self.addCleanup(self.paths.stop)
         self.app = player.Radio()
         self.addCleanup(self.app.stop)
+        disk = patch("player.shutil.disk_usage", return_value=MagicMock(free=10 * 1024**3))
+        self.disk_usage = disk.start()
+        self.addCleanup(disk.stop)
 
     def upload(self, name="Test song.mp3", payload=b"fake media"):
         self.app.upload(name, len(payload), io.BytesIO(payload))
@@ -52,6 +55,52 @@ class RadioTests(unittest.TestCase):
         self.assertEqual(player.Radio().music, [track])
         self.assertEqual(self.app.state()["music"][0]["name"], "Música #1.MP3")
         self.assertNotIn("file", self.app.state()["music"][0])
+
+    def test_storage_reserve_config_and_report(self):
+        self.assertEqual(player.parse_disk_reserve("1024"), 1024 * player.MIB)
+        for invalid in ("", "0", "-1", "abc", "1.5"):
+            with self.assertRaises(ValueError):
+                player.parse_disk_reserve(invalid)
+        with patch.object(player, "DISK_RESERVE", 1024 * player.MIB):
+            self.disk_usage.return_value.free = 1500 * player.MIB
+            self.assertEqual(self.app.state()["storage"], {
+                "free_bytes": 1500 * player.MIB,
+                "reserve_bytes": 1024 * player.MIB,
+                "available_bytes": 476 * player.MIB})
+            self.disk_usage.assert_called_with(player.MUSIC_DIR)
+            self.disk_usage.return_value.free = 512 * player.MIB
+            self.assertEqual(self.app.state()["storage"]["available_bytes"], 0)
+
+    def test_upload_rejects_insufficient_space_before_reading(self):
+        self.disk_usage.return_value.free = player.DISK_RESERVE + 2
+        source = MagicMock()
+        with self.assertRaisesRegex(ValueError, "Not enough disk space"):
+            self.app.upload("too_large.mp3", 3, source)
+        source.read.assert_not_called()
+        self.assertEqual(list(player.MUSIC_DIR.iterdir()), [])
+        self.assertEqual(self.app.music, [])
+
+    def test_upload_aborts_if_space_drops_during_transfer(self):
+        length = 2 * player.MIB
+        self.disk_usage.side_effect = [
+            MagicMock(free=player.DISK_RESERVE + length),
+            MagicMock(free=player.DISK_RESERVE + length),
+            MagicMock(free=player.DISK_RESERVE)]
+        with self.assertRaisesRegex(ValueError, "Not enough disk space"):
+            self.app.upload("interrupted.mp3", length, io.BytesIO(b"x" * length))
+        self.assertEqual(list(player.MUSIC_DIR.iterdir()), [])
+        self.assertEqual(self.app.music, [])
+        self.assertFalse(self.app.upload_lock.locked())
+
+    def test_upload_aborts_if_reserve_lost_after_flush(self):
+        self.disk_usage.side_effect = [
+            MagicMock(free=player.DISK_RESERVE + 3),
+            MagicMock(free=player.DISK_RESERVE + 3),
+            MagicMock(free=player.DISK_RESERVE - 1)]
+        with self.assertRaisesRegex(ValueError, "Not enough disk space"):
+            self.app.upload("no_space.mp3", 3, io.BytesIO(b"abc"))
+        self.assertEqual(list(player.MUSIC_DIR.iterdir()), [])
+        self.assertEqual(self.app.music, [])
 
     def test_invalid_and_partial_upload(self):
         for name in ("../../a.mp3", "a\\b.mp3", "x.m3u", "a\n.mp3"):

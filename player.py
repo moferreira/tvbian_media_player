@@ -25,7 +25,20 @@ PLAYLISTS_FILE = STATE_DIR / "playlists.json"
 PLAYLIST_FILE = STATE_DIR / "current.m3u8"
 RC_SOCKET = STATE_DIR / "vlc.sock"
 MAX_UPLOAD = 1024 ** 3
-DISK_RESERVE = 256 * 1024 ** 2
+MIB = 1024 ** 2
+
+
+def parse_disk_reserve(value):
+    try:
+        mib = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("DISK_RESERVE_MB must be a positive integer (MiB).") from None
+    if mib < 1:
+        raise ValueError("DISK_RESERVE_MB must be a positive integer (MiB).")
+    return mib * MIB
+
+
+DISK_RESERVE = parse_disk_reserve(os.environ.get("DISK_RESERVE_MB", "1024"))
 MEDIA_EXTENSIONS = frozenset(".mp3 .flac .aac .m4a .wav .ogg .oga .opus .wma .aiff .aif .alac .mp2 .ac3 .m4b .mp4 .m4v .mkv .webm .avi .mov .mpeg .mpg .ts .m2ts .wmv .3gp .flv .ogv".split())
 API_PORT = 8765
 VLC = "/usr/bin/cvlc"
@@ -300,6 +313,19 @@ class Radio:
                 return item
         raise ValueError("Select an existing music file.")
 
+    @staticmethod
+    def storage_info():
+        # Check the filesystem containing the actual music library, not
+        # the root device. disk_usage.free excludes reserved FS blocks.
+        free = shutil.disk_usage(MUSIC_DIR).free
+        return {"free_bytes": free, "reserve_bytes": DISK_RESERVE,
+                "available_bytes": max(0, free - DISK_RESERVE)}
+
+    @staticmethod
+    def require_upload_space(remaining):
+        if shutil.disk_usage(MUSIC_DIR).free < remaining + DISK_RESERVE:
+            raise ValueError(f"Not enough disk space ({DISK_RESERVE // MIB} MiB reserve).")
+
     def upload(self, name, length, source):
         name, suffix = validate_music_name(name)
         if not 0 < length <= MAX_UPLOAD:
@@ -311,19 +337,24 @@ class Radio:
         temp = MUSIC_DIR / (".upload-" + ident + ".tmp")
         target = MUSIC_DIR / stored
         try:
-            if shutil.disk_usage(MUSIC_DIR).free < length + DISK_RESERVE:
-                raise ValueError("Not enough disk space (256 MiB reserve).")
+            self.require_upload_space(length)
             with temp.open("xb") as file:
                 remaining = length
                 while remaining:
                     chunk = source.read(min(remaining, 1024 * 1024))
                     if not chunk:
                         raise ValueError("Incomplete upload.")
+                    # Recheck after each read: another service may have
+                    # used storage since the upload began.
+                    self.require_upload_space(remaining)
                     file.write(chunk)
                     remaining -= len(chunk)
                 file.flush()
                 os.fsync(file.fileno())
             with self.lock:
+                # Detect allocation overhead or reduced free space after
+                # flushing; the existing finally block removes partial data.
+                self.require_upload_space(0)
                 os.replace(temp, target)
                 try:
                     self.save_music(self.music + [{"id": ident, "name": name,
@@ -572,6 +603,7 @@ class Radio:
                 "music": [{k: item[k] for k in ("id", "name", "size")} for item in self.music],
                 "queue": self.queue, "repeat": self.repeat, "shuffle": self.shuffle,
                 "max_upload": MAX_UPLOAD,
+                "storage": self.storage_info(),
                 "token": TOKEN}
 
     def action(self, data):

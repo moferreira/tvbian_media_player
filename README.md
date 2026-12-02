@@ -56,12 +56,15 @@ Default /etc/tvbian_media_player.conf:
 ```ini
 PLAYER_NAME="TVBian Media Player"
 ALSA_DEVICE=plughw:CARD=sunxihdmi,DEV=0
+DISK_RESERVE_MB=1024
 ```
 
 Set PLAYER_NAME to customize the page heading and browser title. Restart
 with `systemctl restart tvbian_media_player` and refresh the browser.
-Updates append the default PLAYER_NAME setting if it is missing, without
-replacing any existing configuration values.
+Updates append missing PLAYER_NAME and DISK_RESERVE_MB settings without
+replacing any existing configuration values. DISK_RESERVE_MB is a
+positive integer in MiB (1024 MiB = 1 GiB); restart the service after
+changing it.
 
 The named card avoids unstable numeric indexes. plughw allows ALSA to
 adapt PCM format and sample rate. VLC uses ALSA software volume (0-100%,
@@ -124,7 +127,14 @@ firmware files. Back up existing data first.
 
 Local trusted network only. No account login or TLS. API listens on
 127.0.0.1:8765 and Apache proxies /api/. Do not expose port 80 to the
-Internet. Upload limit 1 GiB per file; free disk reserve 256 MiB.
+Internet. Upload limit 1 GiB per file. The Music Library displays usable
+space on the filesystem where music is stored, after subtracting the
+configured reserve (default 1024 MiB). Space is refreshed after uploads,
+deletions and page refreshes. The server checks space before and during
+each upload and after flushing; insufficient space aborts the upload and
+removes its temporary file. This protects against filling storage through
+the Media Player, but does not prevent other system services from using
+disk space.
 
 ```sh
 python3 -B -m unittest -v test_player.py
