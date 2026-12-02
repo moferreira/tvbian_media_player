@@ -1,57 +1,78 @@
 # TVBian Media Player
 
-Headless Debian 13 media player for H96 Max H313 / TVBian. All playback
-runs on the box: Apache serves the web UI, Python manages one VLC process,
-and VLC sends decoded PCM to the local ALSA HDMI device. No desktop,
-Bluetooth, RTP, FFmpeg CLI, pip packages, PulseAudio or PipeWire needed.
+**Version 1.0.0**
 
-Adapted from moferreira/web_radio at bdd2b6f. The original radios.json,
-music.json, playlists.json and music file format are retained. The projects
-are independent. No automatic import of existing media is performed.
+A lightweight, headless web-controlled audio player for Linux. Turn a TV
+box or a small computer into a standalone music and internet radio player
+connected to a sound system via HDMI or another compatible ALSA device.
+Control playback from a phone, tablet or computer on the local network.
+Playback runs on the host and continues when the browser is closed.
 
-## Dependencies
+## Features
 
-Direct APT packages (transitive libraries are installed automatically):
+- Internet radio stations with individual, persistent default volumes.
+- Local audio files (including audio from video files), uploads, search,
+  named playlists, shuffle, repeat and next track.
+- Live source audio information: codec, bitrate, sample rate, bit depth
+  and channels, when reported by VLC. Estimated stream bitrates are marked.
+- Software volume control, configurable player name and storage protection.
+- Responsive web interface, with no desktop or mobile app required.
 
-| Package | Purpose |
-| --- | --- |
-| git | Clone and update |
-| python3 | Standard-library backend and regression tests |
-| apache2 | Web UI and reverse proxy |
-| vlc-bin | cvlc headless player |
-| vlc-plugin-base | ALSA output, decoders, playlist and oldrc control |
-| alsa-utils | aplay, speaker-test and diagnostics |
-| ca-certificates | HTTPS internet radio and Git |
+## Architecture and compatibility
 
-Debian 13 with systemd, Bash, coreutils, passwd/useradd and the normal
-base system is assumed. The installer uses --no-install-recommends;
-the VLC package pulls in its FFmpeg codec libraries automatically.
-To see the APT transaction before installing:
-
-```sh
-apt-get update
-apt-get -s install --no-install-recommends git python3 apache2 vlc-bin vlc-plugin-base alsa-utils ca-certificates
+```text
+Phone / PC browser → Apache → Python backend → VLC → ALSA → Sound system
 ```
 
-## Install (root)
+Developed and tested on an H96 Max H313 running TVBian / Debian 13.
+The application is not tied to this hardware: it uses standard Linux
+services, Python's standard library and VLC 3. Other Debian and Ubuntu
+systems with systemd, compatible VLC packages and a working ALSA device
+should be suitable for porting, but have not been validated.
+
+**The supplied installer currently requires Debian 13.** On other
+distributions it must be adapted and tested. The ALSA device must also
+be configured for the host's sound hardware.
+
+No GUI, pip, FFmpeg executable, PulseAudio, PipeWire, Bluetooth or RTP
+sender is required. VLC's codec libraries are installed through APT.
+
+## Installation
+
+Run as root on a dedicated Debian 13 host. If Git is not yet installed,
+run `apt-get update && apt-get install -y git ca-certificates` first.
 
 ```sh
-cd /root
 git clone https://github.com/moferreira/tvbian_media_player.git /opt/tvbian_media_player
 cd /opt/tvbian_media_player
 ./install.sh
 ```
 
-The installer installs the packages, creates the unprivileged
-tvbian-player account (audio group), runs regression tests, sets up
-Apache and enables tvbian_media_player.service. It assumes a dedicated
-box and uses /var/www/html/index.html (backs up the previous page).
-Open http://BOX-IP/ in a browser. Playback continues when the browser
-closes; Refresh obtains current state. No background browser polling.
+The installer installs the following direct APT dependencies (additional
+libraries are resolved automatically):
 
-## HDMI setup and tests
+| Package | Purpose |
+| --- | --- |
+| git | Clone and update |
+| python3 | Backend and tests |
+| apache2 | Web server and API reverse proxy |
+| vlc-bin | Headless VLC |
+| vlc-plugin-base | Decoders, ALSA and local control |
+| alsa-utils | Audio diagnostics |
+| ca-certificates | HTTPS certificates |
 
-Default /etc/tvbian_media_player.conf:
+The installer runs regression tests, creates a dedicated unprivileged
+`tvbian-player` account with audio access, and enables the systemd service.
+It uses Apache's default document root and backs up the previous index page.
+Avoid installing over an existing web application without adapting the
+Apache configuration.
+
+Open `http://<host-ip>/` in your browser. On Android you can add this
+address to your home screen.
+
+## Configuration
+
+Edit `/etc/tvbian_media_player.conf`:
 
 ```ini
 PLAYER_NAME="TVBian Media Player"
@@ -59,58 +80,48 @@ ALSA_DEVICE=plughw:CARD=sunxihdmi,DEV=0
 DISK_RESERVE_MB=1024
 ```
 
-Set PLAYER_NAME to customize the page heading and browser title. Restart
-with `systemctl restart tvbian_media_player` and refresh the browser.
-Updates append missing PLAYER_NAME and DISK_RESERVE_MB settings without
-replacing any existing configuration values. DISK_RESERVE_MB is a
-positive integer in MiB (1024 MiB = 1 GiB); restart the service after
-changing it.
+- **PLAYER_NAME:** page heading and browser title.
+- **ALSA_DEVICE:** local audio output. Use `aplay -l` and `aplay -L`
+  to identify the appropriate device. The default is the TVBian HDMI
+  card; other hardware generally needs a different device name.
+- **DISK_RESERVE_MB:** positive integer in MiB to leave free on the
+  media filesystem (1024 MiB = 1 GiB). Uploads are rejected or aborted
+  when this reserve would be exceeded. The library displays usable
+  storage after subtracting the reserve.
 
-The named card avoids unstable numeric indexes. plughw allows ALSA to
-adapt PCM format and sample rate. VLC uses ALSA software volume (0-100%,
-saved in settings.json; initial 100% before the first Play), and disables
-encoded passthrough. Each radio has its own default volume, initially 50%.
-Existing stations receive this field automatically on first startup.
-Lower the external amplifier volume before initial tests.
+Apply changes:
 
 ```sh
+systemctl restart tvbian_media_player
+```
+
+Lower the external amplifier volume before initial playback. The Yamaha
+−25 dB text in the current interface is a reference label, not a measured
+or controlled amplifier setting. VLC uses software volume and decoded PCM,
+not encoded passthrough. Each radio starts with its saved volume
+(default 50%); the main slider adjusts current playback independently.
+No automatic playback after reboot.
+
+## Operation and maintenance
+
+The original uploaded files are stored without transcoding. The maximum
+upload size is 1 GiB per file. Upload protection does not limit unrelated
+system services that may also consume disk space.
+
+```sh
+# Service status and logs
+systemctl status tvbian_media_player
+journalctl -u tvbian_media_player -f
+
+# Identify sound devices and test the TVBian HDMI output
 aplay -l
 aplay -L
 systemctl stop tvbian_media_player
 runuser -u tvbian-player -- speaker-test -D plughw:CARD=sunxihdmi,DEV=0 -c 2 -r 48000 -t sine -l 1
 systemctl start tvbian_media_player
-journalctl -u tvbian_media_player -f
 ```
 
-If the card name differs, edit ALSA_DEVICE and restart the service.
-The HDMI audio path and supported formats depend on the TVBian kernel
-and connected sound equipment; the above test is needed on real hardware.
-
-## Features
-
-Internet radio management, file upload (audio or audio from video),
-search and multi-selection, named editable playlists, Play, Stop, Next,
-Shuffle, Repeat and software volume. Each radio row has a numeric
-default-volume field (0-100%, saved immediately in radios.json).
-Play applies that radio's preset and updates the top slider; pressing
-Play again on the currently playing radio restores its preset without
-restarting VLC. Editing a preset never changes the live audio; the top
-slider changes only the current volume, not any radio preset. Playlists
-continue using the current global volume. Play selects only the active
-radio, named playlist or chosen music files; Stop clears selections.
-The audio line below the volume slider shows VLC's reported source codec,
-bitrate, sample rate, bit depth and channels when available. It is refreshed
-every five seconds while playback is active and the web page is visible.
-No secondary stream or external decoder is opened. If radio source bitrate
-is missing, demux/input stream throughput is labeled as an estimate; it
-can include container overhead and is not the decoded PCM bitrate. For
-multiple audio tracks the selected track is not inferred. Missing fields
-are omitted. Original files are stored,
-not transcoded. A private UNIX socket controls the local VLC process.
-Volume changes during playback require VLC to acknowledge the command;
-if still starting, try again. No automatic playback after reboot.
-
-## Update
+Adjust the test device to match your configured ALSA_DEVICE. To update:
 
 ```sh
 cd /opt/tvbian_media_player
@@ -118,28 +129,29 @@ git pull
 ./deploy.sh
 ```
 
-Persistent data is in /var/lib/tvbian_media_player and configuration in
-/etc/tvbian_media_player.conf. Neither is overwritten on updates.
-To import old data, stop the service, copy only radios.json, music.json,
-playlists.json and music/ from the previous server, fix ownership to
-tvbian-player:tvbian-player, then restart. Do not copy receiver or
-firmware files. Back up existing data first.
+Persistent data is stored in `/var/lib/tvbian_media_player/`:
+`radios.json`, `music.json`, `playlists.json`, `settings.json` and
+the `music/` directory. Back up these files and the configuration before
+maintenance. Updates preserve them. Data from the earlier
+[web_radio](https://github.com/moferreira/web_radio) project can be
+imported by stopping the service, copying the radios, music and playlists
+JSON files and music directory, setting ownership to
+`tvbian-player:tvbian-player`, and restarting. Do not copy receiver or
+firmware data.
 
-Local trusted network only. No account login or TLS. API listens on
-127.0.0.1:8765 and Apache proxies /api/. Do not expose port 80 to the
-Internet. Upload limit 1 GiB per file. The Music Library displays usable
-space on the filesystem where music is stored, after subtracting the
-configured reserve (default 1024 MiB). Space is refreshed after uploads,
-deletions and page refreshes. The server checks space before and during
-each upload and after flushing; insufficient space aborts the upload and
-removes its temporary file. This protects against filling storage through
-the Media Player, but does not prevent other system services from using
-disk space.
+## Security and tests
+
+For a trusted local network only: no user authentication or HTTPS is
+configured. Do not expose the HTTP port to the Internet. The backend
+binds to loopback (127.0.0.1:8765), with Apache forwarding its API.
 
 ```sh
 python3 -B -m unittest -v test_player.py
 ```
 
-Tests do not require a physical sound device or VLC process; they mock
-playback and use temporary storage. The actual HDMI output must be
-verified on the box.
+The regression suite uses temporary data and mocked playback, and runs
+during deployment. Real audio output must be tested on the target host.
+See [CHANGELOG.md](CHANGELOG.md) for version history.
+
+Originally adapted from [web_radio](https://github.com/moferreira/web_radio)
+at commit `bdd2b6f`; the two projects are independent.
