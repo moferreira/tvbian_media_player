@@ -1,0 +1,27 @@
+[Unit]
+Description=TVBian Media Player (VLC ALSA HDMI)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=tvbian-player
+Group=tvbian-player
+SupplementaryGroups=audio
+WorkingDirectory=/var/lib/tvbian_media_player
+Environment=HOME=/var/lib/tvbian_media_player
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=/etc/tvbian_media_player.conf
+ExecStart=/usr/bin/python3 /opt/tvbian_media_player/player.py
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tvbian_media_player
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

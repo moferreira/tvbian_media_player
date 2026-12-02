@@ -1,0 +1,215 @@
+"""Regression tests for the player and local music library (no network or VLC needed)."""
+import io
+import json
+import threading
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch, MagicMock
+
+import player
+
+
+class RadioTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.paths = patch.multiple(player, STATE_DIR=root,
+                                    STATIONS_FILE=root / "radios.json",
+                                    SETTINGS_FILE=root / "settings.json",
+                                    MUSIC_DIR=root / "music",
+                                    MUSIC_FILE=root / "music.json",
+                                    PLAYLISTS_FILE=root / "playlists.json",
+                                    PLAYLIST_FILE=root / "current.m3u8",
+                                    RC_SOCKET=root / "vlc.sock")
+        self.paths.start()
+        self.addCleanup(self.paths.stop)
+        self.app = player.Radio()
+        self.addCleanup(self.app.stop)
+
+    def upload(self, name="Test song.mp3", payload=b"fake media"):
+        self.app.upload(name, len(payload), io.BytesIO(payload))
+        return self.app.music[-1]
+
+    def test_existing_radio_format_and_persistence(self):
+        old = self.app.stations[0]
+        self.app.action({"action":"add", "name":"Test", "url":"https://example.com/player"})
+        self.assertEqual(player.Radio().stations[0], old)
+        self.assertEqual(len(player.Radio().stations), 2)
+        with self.assertRaises(ValueError):
+            self.app.action({"action":"add", "name":"Bad", "url":"file:///etc/passwd"})
+
+    def test_upload_and_reload(self):
+        track = self.upload("Música #1.MP3")
+        self.assertEqual((player.MUSIC_DIR / track["file"]).read_bytes(), b"fake media")
+        self.assertEqual(player.Radio().music, [track])
+        self.assertEqual(self.app.state()["music"][0]["name"], "Música #1.MP3")
+        self.assertNotIn("file", self.app.state()["music"][0])
+
+    def test_invalid_and_partial_upload(self):
+        for name in ("../../a.mp3", "a\\b.mp3", "x.m3u", "a\n.mp3"):
+            with self.assertRaises(ValueError):
+                self.upload(name)
+        with self.assertRaises(ValueError):
+            self.app.upload("partial.wav", 9, io.BytesIO(b"x"))
+        self.assertEqual(list(player.MUSIC_DIR.iterdir()), [])
+        self.assertEqual(self.app.music, [])
+
+    def test_delete_persistent(self):
+        track = self.upload()
+        self.app.action({"action":"delete_music", "ids":[track["id"]]})
+        self.assertFalse((player.MUSIC_DIR / track["file"]).exists())
+        self.assertEqual(player.Radio().music, [])
+
+    @patch("player.subprocess.Popen")
+    def test_playlist_and_radio_are_exclusive(self, popen):
+        process = MagicMock()
+        process.poll.return_value = None
+        popen.return_value = process
+        first = self.upload("a.mp3")
+        second = self.upload("b.mp4")
+        self.app.action({"action":"play", "id":self.app.stations[0]["id"]})
+        self.assertTrue(self.app.current)
+        self.app.action({"action":"play_music","ids":[first["id"], second["id"]],
+                         "repeat":True,"shuffle":False})
+        self.assertIsNone(self.app.current)
+        self.assertEqual(self.app.queue, [first["id"], second["id"]])
+        self.assertEqual(popen.call_count, 2)
+        args = popen.call_args.args[0]
+        self.assertIn("--aout=alsa", args)
+        self.assertIn("--alsa-audio-device=" + player.ALSA_DEVICE, args)
+        self.assertIn("--loop", args)
+        self.assertIn("--no-video", args)
+        self.assertNotIn("--sout", args)
+        self.assertEqual(player.PLAYLIST_FILE.read_text().splitlines()[1:],
+                         [(player.MUSIC_DIR / x["file"]).as_uri() for x in (first, second)])
+        self.app.action({"action":"stop"})
+        self.assertFalse(self.app.queue)
+        self.assertFalse(player.PLAYLIST_FILE.exists())
+
+    def test_http_upload_and_token(self):
+        server = player.ThreadingHTTPServer(("127.0.0.1", 0), player.Handler)
+        server.player = self.app
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        with urlopen(base + "/api/state", timeout=3) as response:
+            state = json.load(response)
+        self.assertEqual(state["music"], [])
+        headers = {"Content-Type":"application/octet-stream", "X-Filename":"M%C3%BAsica.mp3"}
+        req = Request(base + "/api/upload", data=b"abc", headers=headers)
+        with self.assertRaises(HTTPError) as error:
+            urlopen(req, timeout=3)
+        self.assertEqual(error.exception.code, 403)
+        headers["X-Radio-Token"] = state["token"]
+        req = Request(base + "/api/upload", data=b"abc", headers=headers)
+        with urlopen(req, timeout=3) as response:
+            result = json.load(response)
+        self.assertEqual(result["music"][0]["name"], "Música.mp3")
+        self.assertEqual(result["music"][0]["size"], 3)
+
+    @patch("player.socket.socket")
+    def test_next_uses_private_control_socket(self, socket_factory):
+        self.app.queue = ["track"]
+        self.app.process = MagicMock()
+        self.app.process.poll.return_value = None
+        connection = socket_factory.return_value.__enter__.return_value
+        connection.recv.return_value = b"next: returned 0 (no error)\r\n"
+        self.app.next_track()
+        connection.connect.assert_called_once_with(str(player.RC_SOCKET))
+        connection.sendall.assert_called_once_with(b"next\n")
+
+    def test_saved_playlist_lifecycle_and_order(self):
+        a, b, c = [self.upload(name) for name in ("a.mp3", "b.mp3", "c.mp4")]
+        self.app.action({"action":"create_playlist","name":"Gym","ids":[b["id"],a["id"]]})
+        item = self.app.playlists[0]
+        self.assertEqual(player.Radio().playlists, [item])
+        self.app.action({"action":"append_playlist","id":item["id"],"ids":[a["id"],c["id"]]})
+        updated = self.app.playlists[0]
+        self.assertEqual(updated["ids"], [b["id"],a["id"],c["id"]])
+        with self.assertRaises(ValueError):
+            self.app.action({"action":"edit_playlist","id":item["id"],"name":"Stale",
+                             "ids":[], "original":item})
+        self.app.action({"action":"edit_playlist","id":item["id"],"name":"Gym Mix",
+                         "ids":[c["id"],b["id"]], "original":updated})
+        self.assertEqual(player.Radio().playlists[0]["ids"], [c["id"],b["id"]])
+        self.assertEqual(player.Radio().playlists[0]["name"], "Gym Mix")
+        self.app.action({"action":"delete_playlist","id":item["id"]})
+        self.assertEqual(player.Radio().playlists, [])
+        self.assertEqual(len(player.Radio().music), 3)
+        self.assertTrue(all((player.MUSIC_DIR / i["file"]).exists() for i in (a,b,c)))
+
+    def test_music_delete_removes_references_everywhere(self):
+        a, b = [self.upload(name) for name in ("a.mp3","b.mp3")]
+        self.app.create_playlist("One",[a["id"],b["id"]])
+        self.app.create_playlist("Two",[a["id"]])
+        self.app.delete_music([a["id"]])
+        loaded = player.Radio()
+        self.assertEqual([p["ids"] for p in loaded.playlists], [[b["id"]],[]])
+        self.assertEqual(loaded.music, [b])
+        self.assertFalse((player.MUSIC_DIR / a["file"]).exists())
+        self.assertTrue((player.MUSIC_DIR / b["file"]).exists())
+
+    def test_saved_playlist_validation(self):
+        a = self.upload()
+        self.app.create_playlist("Rock",[a["id"]])
+        for name, ids in (("rock",[a["id"]]), (" ",[a["id"]]), ("Empty",[]),
+                          ("Unknown",["missing"]), ("Duplicate",[a["id"],a["id"]])):
+            with self.assertRaises(ValueError):
+                self.app.create_playlist(name,ids)
+        self.assertEqual(len(self.app.playlists),1)
+
+    @patch("player.subprocess.Popen")
+    def test_saved_playlist_reuses_existing_vlc_path(self, popen):
+        process = MagicMock()
+        process.poll.return_value = None
+        popen.return_value = process
+        a, b = [self.upload(name) for name in ("a.mp3","b.mp4")]
+        self.app.create_playlist("Mix",[b["id"],a["id"]])
+        ident = self.app.playlists[0]["id"]
+        result = self.app.action({"action":"play_playlist","id":ident,"repeat":True})
+        self.assertEqual(result["playing_playlist"],ident)
+        self.assertEqual(result["queue"],[b["id"],a["id"]])
+        self.assertIn("--aout=alsa",popen.call_args.args[0])
+        self.assertIn("--loop",popen.call_args.args[0])
+        self.app.delete_playlist(ident)
+        self.assertIsNone(self.app.current_playlist)
+        self.assertEqual(self.app.queue,[])
+        self.assertEqual(len(self.app.music),2)
+
+    @patch("player.subprocess.Popen")
+    def test_volume_persists_and_controls_running_player(self, popen):
+        self.app.action({"action":"volume", "value":40})
+        self.assertEqual(player.Radio().volume, 40)
+        process = MagicMock()
+        process.poll.return_value = None
+        popen.return_value = process
+        self.app.play(self.app.stations[0]["id"])
+        self.assertIn("--alsa-gain=0.064000000", popen.call_args.args[0])
+        with patch.object(self.app, "rc_command", return_value=True) as command:
+            state = self.app.action({"action":"volume", "value":50})
+            command.assert_called_once_with("volume 128")
+        self.assertEqual(state["volume"], 50)
+        self.assertEqual(player.Radio().volume, 50)
+        with patch.object(self.app, "rc_command", return_value=False):
+            with self.assertRaises(ValueError):
+                self.app.set_volume(70)
+        self.assertEqual(self.app.volume, 50)
+        for invalid in (-1, 101, True, 2.5, "50", None):
+            with self.assertRaises(ValueError):
+                self.app.set_volume(invalid)
+
+    def test_invalid_playlist(self):
+        with self.assertRaises(ValueError):
+            self.app.play_music([])
+        with self.assertRaises(ValueError):
+            self.app.play_music(["unknown"])
+
+
+if __name__ == "__main__":
+    unittest.main()
