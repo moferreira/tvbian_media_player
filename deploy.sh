@@ -20,6 +20,9 @@ python3 -B -m unittest -q test_player.py
 # Preserve local configuration and existing station data during upgrades.
 if [[ ! -e /etc/tvbian_media_player.conf ]]; then
     install -o root -g root -m 0644 tvbian_media_player.conf /etc/tvbian_media_player.conf
+elif ! grep -Eq '^[[:space:]]*PLAYER_NAME[[:space:]]*=' /etc/tvbian_media_player.conf; then
+    # Add the new optional setting without replacing any existing values.
+    printf '\n# Display name (page heading and browser title).\nPLAYER_NAME="TVBian Media Player"\n' >> /etc/tvbian_media_player.conf
 fi
 install -d -o tvbian-player -g tvbian-player -m 0750 /var/lib/tvbian_media_player
 install -d -o tvbian-player -g tvbian-player -m 0700 /var/lib/tvbian_media_player/music

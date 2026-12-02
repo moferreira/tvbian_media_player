@@ -30,6 +30,7 @@ MEDIA_EXTENSIONS = frozenset(".mp3 .flac .aac .m4a .wav .ogg .oga .opus .wma .ai
 API_PORT = 8765
 VLC = "/usr/bin/cvlc"
 ALSA_DEVICE = os.environ.get("ALSA_DEVICE", "plughw:CARD=sunxihdmi,DEV=0")
+PLAYER_NAME = os.environ.get("PLAYER_NAME", "").strip() or "TVBian Media Player"
 SETTINGS_FILE = STATE_DIR / "settings.json"
 DEFAULT_RADIO_VOLUME = 50
 TOKEN = secrets.token_urlsafe(32)
@@ -565,6 +566,7 @@ class Radio:
         self.reap()
         return {"stations": self.stations, "playing": self.current,
                 "audio_device": ALSA_DEVICE, "volume": self.volume,
+                "player_name": PLAYER_NAME,
                 "playback_id": self.playback_id,
                 "playlists": self.playlists, "playing_playlist": self.current_playlist,
                 "music": [{k: item[k] for k in ("id", "name", "size")} for item in self.music],

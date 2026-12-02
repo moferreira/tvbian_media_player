@@ -54,8 +54,14 @@ closes; Refresh obtains current state. No background browser polling.
 Default /etc/tvbian_media_player.conf:
 
 ```ini
+PLAYER_NAME="TVBian Media Player"
 ALSA_DEVICE=plughw:CARD=sunxihdmi,DEV=0
 ```
+
+Set PLAYER_NAME to customize the page heading and browser title. Restart
+with `systemctl restart tvbian_media_player` and refresh the browser.
+Updates append the default PLAYER_NAME setting if it is missing, without
+replacing any existing configuration values.
 
 The named card avoids unstable numeric indexes. plughw allows ALSA to
 adapt PCM format and sample rate. VLC uses ALSA software volume (0-100%,

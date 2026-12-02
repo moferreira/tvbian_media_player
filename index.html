@@ -64,7 +64,7 @@ h2{font-size:20px;margin:18px 0 8px}
 </head>
 <body>
 <main>
-<h1>TVBian Media Player</h1>
+<h1 id="player-name">TVBian Media Player</h1>
 <small>Audio output: <span id="audio-device">—</span></small>
 <div class="volume"><label for="volume">Volume (Yamaha: −25 dB): <output id="volume-value">100%</output></label>
 <input type="range" id="volume" min="0" max="100" step="1" value="100" disabled></div>
@@ -296,6 +296,9 @@ function render() {
   const stations = mediaItems();
   const activeKey = activeMediaKey();
   if (!stations.some(s => s.key === selected)) selected = activeKey || null;
+  const playerName = state.player_name || "TVBian Media Player";
+  $("player-name").textContent = playerName;
+  document.title = playerName;
   $("audio-device").textContent = state.audio_device;
   $("volume").value = state.volume;
   $("volume-value").textContent = state.volume + "%";

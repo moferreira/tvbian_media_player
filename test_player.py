@@ -34,6 +34,10 @@ class RadioTests(unittest.TestCase):
         self.app.upload(name, len(payload), io.BytesIO(payload))
         return self.app.music[-1]
 
+    def test_configured_player_name(self):
+        with patch.object(player, "PLAYER_NAME", "Living Room"):
+            self.assertEqual(self.app.state()["player_name"], "Living Room")
+
     def test_existing_radio_format_and_persistence(self):
         old = self.app.stations[0]
         self.app.action({"action":"add", "name":"Test", "url":"https://example.com/player"})
