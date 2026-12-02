@@ -23,6 +23,7 @@ class RadioTests(unittest.TestCase):
                                     MUSIC_DIR=root / "music",
                                     MUSIC_FILE=root / "music.json",
                                     PLAYLISTS_FILE=root / "playlists.json",
+                                    MEDIA_ORDER_FILE=root / "media_order.json",
                                     PLAYLIST_FILE=root / "current.m3u8",
                                     RC_SOCKET=root / "vlc.sock")
         self.paths.start()
@@ -52,6 +53,65 @@ class RadioTests(unittest.TestCase):
             state = self.app.state()
             self.assertEqual(state["page_background_color"], "#112233")
             self.assertEqual(state["player_background_color"], "#ddeeff")
+
+    def test_media_order_persists_interleaved_items_and_appends_new_items(self):
+        radio1 = "radio:" + self.app.stations[0]["id"]
+        track = self.upload()
+        self.app.create_playlist("Favorites", [track["id"]])
+        playlist = "playlist:" + self.app.playlists[0]["id"]
+        self.app.action({"action": "add", "name": "Second", "url": "https://example.com/stream"})
+        radio2 = "radio:" + self.app.stations[-1]["id"]
+        original = [radio1, playlist, radio2]
+        self.assertEqual(self.app.state()["media_order"], original)
+        desired = [radio2, playlist, radio1]
+        result = self.app.action({"action": "reorder_media", "original": original, "order": desired})
+        self.assertEqual(result["media_order"], desired)
+        self.assertEqual(player.Radio().state()["media_order"], desired)
+        self.assertEqual(json.loads(player.MEDIA_ORDER_FILE.read_text()), desired)
+        self.app.action({"action": "add", "name": "Third", "url": "https://example.com/other"})
+        radio3 = "radio:" + self.app.stations[-1]["id"]
+        self.assertEqual(self.app.state()["media_order"], desired + [radio3])
+        self.app.delete_playlist(self.app.playlists[0]["id"])
+        self.app.action({"action": "delete", "id": radio1.split(":", 1)[1]})
+        self.assertEqual(player.Radio().state()["media_order"], [radio2, radio3])
+
+    def test_media_order_rejects_stale_and_invalid_requests(self):
+        self.app.action({"action": "add", "name": "Second", "url": "https://example.com/stream"})
+        original = self.app.state()["media_order"]
+        desired = original[::-1]
+        self.app.reorder_media(desired, original)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.app.reorder_media(original, original)
+        for invalid in (None, [], desired + [desired[0]], [desired[0], desired[0]],
+                        [desired[0], "playlist:missing"], [desired[0], {}]):
+            with self.assertRaisesRegex(ValueError, "Invalid media order"):
+                self.app.reorder_media(invalid, desired)
+        self.assertEqual(player.Radio().state()["media_order"], desired)
+
+    def test_media_order_recovers_missing_duplicate_and_unknown_keys(self):
+        self.app.action({"action": "add", "name": "Second", "url": "https://example.com/stream"})
+        first, second = self.app.state()["media_order"]
+        player.atomic_json(player.MEDIA_ORDER_FILE, [second, second, "radio:missing", {}, 123])
+        self.assertEqual(player.Radio().state()["media_order"], [second, first])
+        player.MEDIA_ORDER_FILE.write_text("{bad json", encoding="utf-8")
+        self.assertEqual(player.Radio().state()["media_order"], [first, second])
+        player.MEDIA_ORDER_FILE.unlink()
+        self.assertEqual(player.Radio().state()["media_order"], [first, second])
+
+    @patch("player.subprocess.Popen")
+    def test_reordering_does_not_interrupt_playback(self, popen):
+        process = MagicMock()
+        process.poll.return_value = None
+        popen.return_value = process
+        self.app.play(self.app.stations[0]["id"])
+        self.app.action({"action": "add", "name": "Second", "url": "https://example.com/stream"})
+        original = self.app.state()["media_order"]
+        playback_id = self.app.playback_id
+        self.app.reorder_media(original[::-1], original)
+        self.assertEqual(self.app.playback_id, playback_id)
+        self.assertIs(self.app.process, process)
+        process.terminate.assert_not_called()
+        self.assertEqual(popen.call_count, 1)
 
     def test_existing_radio_format_and_persistence(self):
         old = self.app.stations[0]

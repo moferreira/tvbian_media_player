@@ -16,6 +16,10 @@ Playback runs on the host and continues when the browser is closed.
 - Live source audio information: codec, bitrate, sample rate, bit depth
   and channels, when reported by VLC. Estimated stream bitrates are marked.
 - Software volume control, configurable player name and storage protection.
+- Reorder radios and named playlists together using the handles at the
+  right of each row. Drag with a mouse or touch; keyboard users can focus
+  a handle and press Up/Down or Home/End. The server saves the order when
+  the item is dropped. New items are appended; playback is not interrupted.
 - Responsive web interface, with no desktop or mobile app required.
 
 ## Architecture and compatibility
@@ -137,8 +141,8 @@ git pull
 ```
 
 Persistent data is stored in `/var/lib/tvbian_media_player/`:
-`radios.json`, `music.json`, `playlists.json`, `settings.json` and
-the `music/` directory. Back up these files and the configuration before
+`radios.json`, `music.json`, `playlists.json`, `settings.json`,
+`media_order.json` and the `music/` directory. Back up these files and the configuration before
 maintenance. Updates preserve them. Data from the earlier
 [web_radio](https://github.com/moferreira/web_radio) project can be
 imported by stopping the service, copying the radios, music and playlists

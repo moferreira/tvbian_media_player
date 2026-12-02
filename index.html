@@ -23,6 +23,13 @@ input[type=radio],#music input[type=checkbox]{width:20px;height:20px;flex-shrink
 #stations .radio-volume{display:flex;align-items:center;gap:4px;padding-right:14px;flex-shrink:0;color:#576573;font-size:13px}
 #stations .radio-volume input{width:62px;padding:7px 4px;border:1px solid #aeb8c2;border-radius:4px;font:inherit;color:#24313c;background:#fff}
 #stations .radio-volume input:disabled{opacity:.55}
+#stations .drag-handle{flex:0 0 34px;min-width:0;width:34px;height:40px;margin-right:8px;padding:0;display:grid;place-items:center;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab;color:#576573;background:transparent;border:1px solid #aeb8c2;border-radius:5px}
+#stations .drag-handle svg{width:20px;height:20px;pointer-events:none}
+#stations .drag-handle:disabled{cursor:default}
+#stations .drag-handle:focus-visible{outline:2px solid #17619c;outline-offset:2px}
+#stations.is-reordering{overflow-anchor:none;user-select:none;-webkit-user-select:none}
+#stations li.dragging{background:#c9e2f5;outline:2px solid #17619c;outline-offset:-2px}
+#stations li.dragging .drag-handle{cursor:grabbing}
 @media(max-width:480px){#stations .radio-volume{padding-right:8px;gap:2px}#stations .radio-volume input{width:54px}#stations label{gap:7px;padding:12px 8px}}
 .playing{font-size:12px;font-weight:600;color:#19763c}
 .actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
@@ -71,7 +78,7 @@ h2{font-size:20px;margin:18px 0 8px}
 <input type="range" id="volume" min="0" max="100" step="1" value="100" disabled></div>
 <small id="audio-info" style="display:block;min-height:1.2em;overflow-wrap:anywhere">Audio: —</small>
 <h2>Radios &amp; Playlists</h2>
-<small>Radio defaults (%) — applied when you press Play.</small>
+<small>Radio defaults (%) — applied when you press Play. Drag the handles to reorder.</small>
 <ul id="stations" aria-label="Radios and playlists"></ul>
 <div class="actions">
 <button type="button" class="primary" id="play" disabled>Play</button>
@@ -169,16 +176,26 @@ const musicSelected = new Set();
 let uploadBusy = false;
 let audioTimer = null, audioRevision = 0, audioPending = false;
 let audioPlaybackId = null;
+let mediaDrag = null;
 
 function message(text, error=false) {
   $("message").textContent = text;
   $("message").classList.toggle("error", error);
 }
 function mediaItems() {
-  return [
+  const items = [
     ...state.stations.map(s => ({...s, type:"radio", key:"radio:"+s.id})),
     ...state.playlists.map(p => ({...p, type:"playlist", key:"playlist:"+p.id}))
   ];
+  const byKey = new Map(items.map(item => [item.key, item]));
+  const ordered = [];
+  for (const key of state.media_order || []) {
+    if (byKey.has(key)) {
+      ordered.push(byKey.get(key));
+      byKey.delete(key);
+    }
+  }
+  return ordered.concat([...byKey.values()]);
 }
 function chosenMedia() {
   return state && mediaItems().find(item => item.key === selected);
@@ -195,7 +212,7 @@ function selectedTrackIds() {
   return state.music.filter(t => musicSelected.has(t.id)).map(t => t.id);
 }
 function controls() {
-  const available = !!state && !busy;
+  const available = !!state && !busy && !mediaDrag;
   const chosen = chosenMedia();
   const editingPlaylist = !!playlistDraft;
   const addingPlaylist = !!addDraft;
@@ -224,6 +241,8 @@ function controls() {
   $("refresh").disabled = !available;
   $("volume").disabled = !available;
   for (const input of $("stations").querySelectorAll(".radio-volume input")) input.disabled = !available;
+  const handles = $("stations").querySelectorAll(".drag-handle");
+  for (const handle of handles) handle.disabled = !state || busy || uploadBusy || handles.length < 2;
 }
 function syncPlaybackSelection() {
   selected = activeMediaKey();
@@ -263,13 +282,13 @@ function resetAudio(force=false) {
 }
 async function pollAudio() {
   if (!state || !state.playback_id || document.hidden) return;
-  if (busy || audioPending) { scheduleAudio(); return; }
+  if (busy || mediaDrag || audioPending) { scheduleAudio(); return; }
   const revision = audioRevision, snapshot = state;
   audioPending = true;
   try {
     const result = await request("/api/audio-info");
     // Discard a response from playback superseded by a command/refresh.
-    if (revision !== audioRevision || snapshot !== state || busy) return;
+    if (revision !== audioRevision || snapshot !== state || busy || mediaDrag) return;
     if (result.playback_id === state.playback_id) {
       showAudio(result.audio);
     } else if (!result.playback_id) {
@@ -285,7 +304,7 @@ async function pollAudio() {
       return;
     }
   } catch (_) {
-    if (revision === audioRevision && snapshot === state && !busy)
+    if (revision === audioRevision && snapshot === state && !busy && !mediaDrag)
       $("audio-info").textContent = "Audio: Information temporarily unavailable.";
   } finally {
     audioPending = false;
@@ -293,6 +312,145 @@ async function pollAudio() {
   }
 }
 document.addEventListener("visibilitychange", () => scheduleAudio(0));
+function mediaRows() {
+  return Array.from($("stations").children).filter(row => row.dataset.mediaKey);
+}
+function rowOrder() {
+  return mediaRows().map(row => row.dataset.mediaKey);
+}
+function restoreRowOrder(order) {
+  const list = $("stations");
+  const rows = new Map(mediaRows().map(row => [row.dataset.mediaKey, row]));
+  for (const key of order) if (rows.has(key)) list.append(rows.get(key));
+}
+async function saveMediaOrder(original, order, focusKey=null) {
+  if (original.every((key, index) => key === order[index])) {
+    controls();
+    return;
+  }
+  const ok = await act({action:"reorder_media", original, order});
+  if (!ok) restoreRowOrder(original);
+  if (focusKey) {
+    const row = mediaRows().find(row => row.dataset.mediaKey === focusKey);
+    if (row) row.querySelector(".drag-handle").focus({preventScroll:true});
+  }
+  controls();
+}
+function startMediaDrag(event, row) {
+  if (busy || uploadBusy || mediaDrag || !event.isPrimary ||
+      event.button !== 0 || mediaRows().length < 2) return;
+  event.preventDefault();
+  const list = $("stations");
+  // Capture on the stationary list, not the row being moved.
+  try { list.setPointerCapture(event.pointerId); }
+  catch (_) { return; }
+  mediaDrag = {pointerId:event.pointerId, row, original:rowOrder(),
+               startY:event.clientY, y:event.clientY, moved:false, frame:0};
+  list.classList.add("is-reordering");
+  controls();
+}
+function moveMediaRow() {
+  const drag = mediaDrag;
+  if (!drag || !drag.moved) return;
+  const list = $("stations");
+  const before = mediaRows().find(row => {
+    if (row === drag.row) return false;
+    const rect = row.getBoundingClientRect();
+    return drag.y < rect.top + rect.height / 2;
+  });
+  const next = before || null;
+  if (drag.row.nextElementSibling !== next) list.insertBefore(drag.row, next);
+}
+function dragScrollFrame() {
+  const drag = mediaDrag;
+  if (!drag || !drag.moved) return;
+  const list = $("stations");
+  const rect = list.getBoundingClientRect();
+  const top = Math.max(0, rect.top), bottom = Math.min(window.innerHeight, rect.bottom);
+  const zone = 36;
+  let delta = 0;
+  if (drag.y < top + zone) delta = -Math.min(14, (top + zone - drag.y) / 3);
+  else if (drag.y > bottom - zone) delta = Math.min(14, (drag.y - bottom + zone) / 3);
+  if (delta) {
+    const previous = list.scrollTop;
+    list.scrollTop += delta;
+    // At the list boundary, also allow the page to scroll.
+    if (list.scrollTop === previous &&
+        (drag.y < zone || drag.y > window.innerHeight - zone))
+      window.scrollBy(0, delta);
+    moveMediaRow();
+  }
+  drag.frame = requestAnimationFrame(dragScrollFrame);
+}
+$("stations").addEventListener("pointermove", event => {
+  const drag = mediaDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  event.preventDefault();
+  drag.y = event.clientY;
+  if (!drag.moved && Math.abs(drag.y - drag.startY) >= 5) {
+    drag.moved = true;
+    drag.row.classList.add("dragging");
+    drag.frame = requestAnimationFrame(dragScrollFrame);
+  }
+  moveMediaRow();
+});
+function endMediaDrag(commit) {
+  const drag = mediaDrag;
+  if (!drag) return;
+  mediaDrag = null;
+  cancelAnimationFrame(drag.frame);
+  const list = $("stations");
+  list.classList.remove("is-reordering");
+  drag.row.classList.remove("dragging");
+  if (list.hasPointerCapture(drag.pointerId)) list.releasePointerCapture(drag.pointerId);
+  if (!commit || !drag.moved) {
+    if (drag.moved) restoreRowOrder(drag.original);
+    controls();
+    return;
+  }
+  saveMediaOrder(drag.original, rowOrder());
+}
+$("stations").addEventListener("pointerup", event => {
+  if (!mediaDrag || event.pointerId !== mediaDrag.pointerId) return;
+  mediaDrag.y = event.clientY;
+  moveMediaRow();
+  endMediaDrag(true);
+});
+for (const type of ["pointercancel", "lostpointercapture"]) {
+  $("stations").addEventListener(type, event => {
+    if (mediaDrag && event.pointerId === mediaDrag.pointerId) endMediaDrag(false);
+  });
+}
+window.addEventListener("blur", () => endMediaDrag(false));
+document.addEventListener("keydown", event => {
+  if (mediaDrag && event.key === "Escape") {
+    event.preventDefault();
+    endMediaDrag(false);
+  }
+});
+function createDragHandle(station, row) {
+  const handle = document.createElement("button");
+  handle.type = "button";
+  handle.className = "drag-handle";
+  handle.title = "Drag to reorder; use Up/Down arrow keys when focused.";
+  handle.setAttribute("aria-label", "Reorder " + station.name + " with arrow keys");
+  handle.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 6h14M5 12h14M5 18h14"/></svg>';
+  handle.addEventListener("pointerdown", event => startMediaDrag(event, row));
+  handle.addEventListener("keydown", event => {
+    if (busy || uploadBusy || mediaDrag || !["ArrowUp","ArrowDown","Home","End"].includes(event.key)) return;
+    event.preventDefault();
+    const original = rowOrder(), index = original.indexOf(station.key);
+    const target = event.key === "Home" ? 0 : event.key === "End" ? original.length - 1 :
+                   index + (event.key === "ArrowUp" ? -1 : 1);
+    if (index < 0 || target < 0 || target >= original.length || target === index) return;
+    const order = [...original];
+    order.splice(index, 1);
+    order.splice(target, 0, station.key);
+    restoreRowOrder(order);
+    saveMediaOrder(original, order, station.key);
+  });
+  return handle;
+}
 function render() {
   resetAudio();
   const stations = mediaItems();
@@ -307,6 +465,7 @@ function render() {
   $("volume").value = state.volume;
   $("volume-value").textContent = state.volume + "%";
   const list = $("stations");
+  const previousScroll = list.scrollTop;
   list.replaceChildren();
   if (!stations.length) {
     const li = document.createElement("li");
@@ -316,6 +475,7 @@ function render() {
   }
   for (const station of stations) {
     const li = document.createElement("li");
+    li.dataset.mediaKey = station.key;
     const label = document.createElement("label");
     const radio = document.createElement("input");
     radio.type = "radio";
@@ -373,8 +533,10 @@ function render() {
       wrapper.append(input, document.createTextNode("%"));
       li.append(wrapper);
     }
+    li.append(createDragHandle(station, li));
     list.append(li);
   }
+  list.scrollTop = previousScroll;
   const active = stations.find(s => s.key === activeKey);
   message(active ? "VLC running: " + active.name :
           state.queue.length ? "Music playlist running." : "Stopped.");
@@ -475,7 +637,7 @@ async function request(path, data) {
   return result;
 }
 async function act(data, musicAction=false) {
-  if (busy) return false;
+  if (busy || mediaDrag) return false;
   busy = true;
   controls();
   try {
@@ -689,7 +851,7 @@ $("music-delete").addEventListener("click", async () => {
   }
 });
 $("refresh").addEventListener("click", async () => {
-  if (busy) return;
+  if (busy || mediaDrag) return;
   busy = true;
   controls();
   try {
@@ -730,7 +892,7 @@ function uploadFile(file, index, total) {
 $("music-files").addEventListener("change", async () => {
   const files = Array.from($("music-files").files);
   $("music-files").value = "";
-  if (!files.length || busy || uploadBusy) return;
+  if (!files.length || busy || mediaDrag || uploadBusy) return;
   uploadBusy = true;
   controls();
   $("upload-progress").hidden = false;

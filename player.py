@@ -22,6 +22,7 @@ STATIONS_FILE = STATE_DIR / "radios.json"
 MUSIC_DIR = STATE_DIR / "music"
 MUSIC_FILE = STATE_DIR / "music.json"
 PLAYLISTS_FILE = STATE_DIR / "playlists.json"
+MEDIA_ORDER_FILE = STATE_DIR / "media_order.json"
 PLAYLIST_FILE = STATE_DIR / "current.m3u8"
 RC_SOCKET = STATE_DIR / "vlc.sock"
 MAX_UPLOAD = 1024 ** 3
@@ -236,6 +237,49 @@ class Radio:
                     print(f"Playlist {name}: unavailable media references omitted", flush=True)
                 self.playlists.append({"id": ident, "name": name, "ids": kept})
 
+        # A separate list of typed keys allows radios and playlists to
+        # be interleaved without changing the existing catalog formats.
+        self.media_order = []
+        if MEDIA_ORDER_FILE.exists():
+            try:
+                order = json.loads(MEDIA_ORDER_FILE.read_text(encoding="utf-8"))
+                if not isinstance(order, list):
+                    raise ValueError("Expected a list")
+                self.media_order = order
+            except (ValueError, UnicodeError):
+                print("Invalid media_order.json; restoring catalog order.", flush=True)
+        self.sync_media_order()
+
+    def ordered_media_keys(self):
+        keys = (["radio:" + item["id"] for item in self.stations] +
+                ["playlist:" + item["id"] for item in self.playlists])
+        valid = set(keys)
+        ordered = []
+        seen = set()
+        for key in self.media_order + keys:
+            if isinstance(key, str) and key in valid and key not in seen:
+                ordered.append(key)
+                seen.add(key)
+        return ordered
+
+    def sync_media_order(self):
+        order = self.ordered_media_keys()
+        if order != self.media_order or not MEDIA_ORDER_FILE.exists():
+            atomic_json(MEDIA_ORDER_FILE, order)
+            self.media_order = order
+
+    def reorder_media(self, order, original):
+        current = self.ordered_media_keys()
+        if original != current:
+            raise ValueError("Media order changed. Refresh and retry.")
+        if (not isinstance(order, list)
+                or not all(isinstance(key, str) for key in order)
+                or len(order) != len(current) or set(order) != set(current)):
+            raise ValueError("Invalid media order. Refresh and retry.")
+        if order != current:
+            atomic_json(MEDIA_ORDER_FILE, order)
+            self.media_order = list(order)
+
     @staticmethod
     def playlist_name(name):
         if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120:
@@ -264,6 +308,8 @@ class Radio:
     def save_playlists(self, records):
         atomic_json(PLAYLISTS_FILE, records)
         self.playlists = records
+        if hasattr(self, "media_order"):
+            self.sync_media_order()
 
     def check_playlist_name(self, name, ident=None):
         name = self.playlist_name(name)
@@ -314,6 +360,8 @@ class Radio:
     def save(self, stations):
         atomic_json(STATIONS_FILE, stations)
         self.stations = stations
+        if hasattr(self, "media_order"):
+            self.sync_media_order()
 
     def save_music(self, records):
         atomic_json(MUSIC_FILE, records)
@@ -614,6 +662,7 @@ class Radio:
                 "player_background_color": PLAYER_BACKGROUND_COLOR,
                 "playback_id": self.playback_id,
                 "playlists": self.playlists, "playing_playlist": self.current_playlist,
+                "media_order": self.ordered_media_keys(),
                 "music": [{k: item[k] for k in ("id", "name", "size")} for item in self.music],
                 "queue": self.queue, "repeat": self.repeat, "shuffle": self.shuffle,
                 "max_upload": MAX_UPLOAD,
@@ -664,6 +713,8 @@ class Radio:
             self.set_volume(data.get("value"))
         elif action == "radio_volume":
             self.set_radio_volume(station_id, data.get("value"))
+        elif action == "reorder_media":
+            self.reorder_media(data.get("order"), data.get("original"))
         else:
             raise ValueError("Unknown action.")
         return self.state()

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Persistent drag-and-drop ordering of radios and playlists, with touch and keyboard support.
 - Configurable page and player panel background colors; black and light blue by default.
 
 ## [1.0.0] - 2026-12-02
