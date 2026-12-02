@@ -68,6 +68,7 @@ h2{font-size:20px;margin:18px 0 8px}
 <small>Audio output: <span id="audio-device">—</span></small>
 <div class="volume"><label for="volume">Volume (Yamaha: −25 dB): <output id="volume-value">100%</output></label>
 <input type="range" id="volume" min="0" max="100" step="1" value="100" disabled></div>
+<small id="audio-info" style="display:block;min-height:1.2em;overflow-wrap:anywhere">Audio: —</small>
 <h2>Radios &amp; Playlists</h2>
 <small>Radio defaults (%) — applied when you press Play.</small>
 <ul id="stations" aria-label="Radios and playlists"></ul>
@@ -164,6 +165,8 @@ let state = null, selected = null, editing = null, busy = false;
 let playlistDraft = null, addDraft = null;
 const musicSelected = new Set();
 let uploadBusy = false;
+let audioTimer = null, audioRevision = 0, audioPending = false;
+let audioPlaybackId = null;
 
 function message(text, error=false) {
   $("message").textContent = text;
@@ -220,7 +223,76 @@ function controls() {
   $("volume").disabled = !available;
   for (const input of $("stations").querySelectorAll(".radio-volume input")) input.disabled = !available;
 }
+function syncPlaybackSelection() {
+  selected = activeMediaKey();
+  musicSelected.clear();
+  if (!selected) {
+    for (const id of state.queue) musicSelected.add(id);
+  }
+}
+function showAudio(audio) {
+  const parts = [];
+  if (audio.multiple_audio) parts.push("Multiple audio tracks — selected track not identified");
+  if (audio.codec) parts.push(audio.codec);
+  if (audio.bitrate_kbps) {
+    const estimate = audio.bitrate_kind !== "source";
+    parts.push((estimate ? "≈ " : "") + audio.bitrate_kbps + " kbps" +
+      (estimate ? " (" + audio.bitrate_kind + " stream)" : ""));
+  }
+  if (audio.sample_rate_hz) parts.push((audio.sample_rate_hz / 1000) + " kHz");
+  if (audio.bits_per_sample) parts.push(audio.bits_per_sample + "-bit");
+  if (audio.channels) parts.push(audio.channels);
+  $("audio-info").textContent = "Audio: " + (parts.length ? parts.join(" | ") : "Waiting for stream info…");
+}
+function scheduleAudio(delay=5000) {
+  clearTimeout(audioTimer);
+  audioTimer = null;
+  if (state && state.playback_id && !document.hidden)
+    audioTimer = setTimeout(pollAudio, delay);
+}
+function resetAudio(force=false) {
+  const id = state && state.playback_id;
+  if (force || id !== audioPlaybackId) {
+    audioRevision++;
+    audioPlaybackId = id;
+    $("audio-info").textContent = id ? "Audio: Waiting for stream info…" : "Audio: —";
+    scheduleAudio(1000);
+  }
+}
+async function pollAudio() {
+  if (!state || !state.playback_id || document.hidden) return;
+  if (busy || audioPending) { scheduleAudio(); return; }
+  const revision = audioRevision, snapshot = state;
+  audioPending = true;
+  try {
+    const result = await request("/api/audio-info");
+    // Discard a response from playback superseded by a command/refresh.
+    if (revision !== audioRevision || snapshot !== state || busy) return;
+    if (result.playback_id === state.playback_id) {
+      showAudio(result.audio);
+    } else if (!result.playback_id) {
+      // Playback ended on its own (or another browser stopped it).
+      state.playback_id = null;
+      state.playing = state.playing_playlist = null;
+      state.queue = [];
+      state.repeat = state.shuffle = false;
+      syncPlaybackSelection();
+      render();
+    } else {
+      $("audio-info").textContent = "Audio: Playback changed — press Refresh.";
+      return;
+    }
+  } catch (_) {
+    if (revision === audioRevision && snapshot === state && !busy)
+      $("audio-info").textContent = "Audio: Information temporarily unavailable.";
+  } finally {
+    audioPending = false;
+    scheduleAudio();
+  }
+}
+document.addEventListener("visibilitychange", () => scheduleAudio(0));
 function render() {
+  resetAudio();
   const stations = mediaItems();
   const activeKey = activeMediaKey();
   if (!stations.some(s => s.key === selected)) selected = activeKey || null;
@@ -389,6 +461,12 @@ async function act(data, musicAction=false) {
   controls();
   try {
     state = await request("/api/action", data);
+    if (["play","play_playlist","play_music","stop"].includes(data.action)) {
+      syncPlaybackSelection();
+    }
+    if (["play","play_playlist","play_music","stop","next"].includes(data.action)) {
+      resetAudio(true);
+    }
     render();
     return true;
   } catch (e) {
@@ -597,6 +675,8 @@ $("refresh").addEventListener("click", async () => {
   controls();
   try {
     state = await request("/api/state");
+    syncPlaybackSelection();
+    resetAudio(true);
     render();
   } catch(e) { message(e.message, true); }
   finally { busy = false; controls(); }
@@ -666,7 +746,7 @@ $("music-files").addEventListener("change", async () => {
                (errors.length ? " " + errors.join(" | ") : ""), errors.length > 0);
 });
 (async () => {
-  try { state = await request("/api/state"); render(); }
+  try { state = await request("/api/state"); syncPlaybackSelection(); render(); }
   catch(e) { message("Cannot reach media player service. " + e.message, true); }
 })();
 </script>

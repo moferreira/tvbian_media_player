@@ -87,7 +87,16 @@ Play applies that radio's preset and updates the top slider; pressing
 Play again on the currently playing radio restores its preset without
 restarting VLC. Editing a preset never changes the live audio; the top
 slider changes only the current volume, not any radio preset. Playlists
-continue using the current global volume. Original files are stored,
+continue using the current global volume. Play selects only the active
+radio, named playlist or chosen music files; Stop clears selections.
+The audio line below the volume slider shows VLC's reported source codec,
+bitrate, sample rate, bit depth and channels when available. It is refreshed
+every five seconds while playback is active and the web page is visible.
+No secondary stream or external decoder is opened. If radio source bitrate
+is missing, demux/input stream throughput is labeled as an estimate; it
+can include container overhead and is not the decoded PCM bitrate. For
+multiple audio tracks the selected track is not inferred. Missing fields
+are omitted. Original files are stored,
 not transcoded. A private UNIX socket controls the local VLC process.
 Volume changes during playback require VLC to acknowledge the command;
 if still starting, try again. No automatic playback after reboot.

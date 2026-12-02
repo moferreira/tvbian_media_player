@@ -101,6 +101,8 @@ class RadioTests(unittest.TestCase):
         with urlopen(base + "/api/state", timeout=3) as response:
             state = json.load(response)
         self.assertEqual(state["music"], [])
+        with urlopen(base + "/api/audio-info", timeout=3) as response:
+            self.assertEqual(json.load(response), {"playback_id": None, "audio": {}})
         headers = {"Content-Type":"application/octet-stream", "X-Filename":"M%C3%BAsica.mp3"}
         req = Request(base + "/api/upload", data=b"abc", headers=headers)
         with self.assertRaises(HTTPError) as error:
@@ -255,6 +257,64 @@ class RadioTests(unittest.TestCase):
         self.app.play_music([track["id"]])
         self.assertEqual(self.app.volume, 65)
         self.assertIn("--alsa-gain=0.274625000", popen.call_args.args[0])
+
+    def test_audio_info_parses_source_not_decoded_bitrate(self):
+        reply = ("+----[ Stream 0 ]\r\n| Type: Video\r\n| Bitrate: 5000 kb/s\r\n"
+                 "+----[ Stream 1 ]\r\n| Codec: MPEG AAC Audio (mp4a)\r\n"
+                 "| Type: Audio\r\n| Channels: Stereo\r\n| Sample rate: 44100 Hz\r\n"
+                 "| Bitrate: 128 kb/s\r\n| Decoded Bitrate: 1411 kb/s\r\n"
+                 "| Bits per sample: 16\r\n+----[ end of stream info ]\r\n")
+        self.assertEqual(player.parse_audio_info(reply), {
+            "codec": "MPEG AAC Audio (mp4a)", "bitrate_kbps": 128,
+            "bitrate_kind": "source", "sample_rate_hz": 44100,
+            "bits_per_sample": 16, "channels": "Stereo"})
+        self.assertNotIn("bitrate_kbps", player.parse_audio_info(
+            reply.replace("| Bitrate: 128 kb/s\r\n", "")))
+        self.assertEqual(player.parse_audio_info("no input"), {})
+        self.assertEqual(player.parse_audio_info(reply +
+            "+----[ Stream 2 ]\n| Type: Audio\n"), {"multiple_audio": True})
+
+    def test_stream_estimate_labeled(self):
+        self.assertEqual(player.parse_stream_bitrate(
+            "| input bitrate    :   132 kb/s\n| demux bitrate    :  126 kb/s\n"),
+            {"bitrate_kbps": 126, "bitrate_kind": "demux"})
+        self.assertEqual(player.parse_stream_bitrate(
+            "| input bitrate : 66 kb/s\n| demux bitrate : 0 kb/s\n"),
+            {"bitrate_kbps": 66, "bitrate_kind": "input"})
+        self.assertEqual(player.parse_stream_bitrate("| demux bitrate : 0 kb/s"), {})
+
+    @patch("player.subprocess.Popen")
+    def test_audio_info_lifecycle_and_cache(self, popen):
+        process = MagicMock()
+        process.poll.return_value = None
+        popen.return_value = process
+        self.app.play(self.app.stations[0]["id"])
+        first = self.app.playback_id
+        self.assertTrue(first)
+        info = "+----[ Stream 0 ]\n| Type: Audio\n| Codec: AAC\n"
+        with patch.object(self.app, "rc_query", side_effect=[
+                info, "| demux bitrate : 64 kb/s\n"]) as query:
+            result = self.app.audio_info()
+            self.assertEqual(result["audio"]["bitrate_kind"], "demux")
+            self.assertEqual(self.app.audio_info(), result)
+            self.assertEqual(query.call_count, 2)
+        track = self.upload()
+        self.app.play_music([track["id"]])
+        self.assertNotEqual(first, self.app.playback_id)
+        with patch.object(self.app, "rc_query", return_value=info) as query:
+            self.assertNotIn("bitrate_kbps", self.app.audio_info()["audio"])
+            query.assert_called_once()
+        self.app.stop()
+        self.assertEqual(self.app.audio_info(), {"playback_id": None, "audio": {}})
+
+    @patch("player.socket.socket")
+    def test_rc_info_query_handles_unavailable_socket(self, socket_factory):
+        conn = socket_factory.return_value.__enter__.return_value
+        conn.recv.side_effect = [b"+----[ Stream 0 ]\r\n", b"+----[ end of stream info ]\r\n"]
+        self.assertIn("end of stream info", self.app.rc_query("info", b"end of stream info ]"))
+        conn.sendall.assert_called_once_with(b"info\n")
+        conn.connect.side_effect = OSError("not ready")
+        self.assertEqual(self.app.rc_query("info", b"end of stream info ]"), "")
 
     def test_invalid_playlist(self):
         with self.assertRaises(ValueError):

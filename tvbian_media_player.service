@@ -11,6 +11,8 @@ SupplementaryGroups=audio
 WorkingDirectory=/var/lib/tvbian_media_player
 Environment=HOME=/var/lib/tvbian_media_player
 Environment=PYTHONUNBUFFERED=1
+# Stable English VLC RC field names with UTF-8 filenames.
+Environment=LC_ALL=C.UTF-8
 EnvironmentFile=/etc/tvbian_media_player.conf
 ExecStart=/usr/bin/python3 /opt/tvbian_media_player/player.py
 Restart=on-failure

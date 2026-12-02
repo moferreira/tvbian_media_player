@@ -8,6 +8,7 @@ import secrets
 import signal
 import subprocess
 import random
+import re
 import shutil
 import socket
 import threading
@@ -32,6 +33,48 @@ ALSA_DEVICE = os.environ.get("ALSA_DEVICE", "plughw:CARD=sunxihdmi,DEV=0")
 SETTINGS_FILE = STATE_DIR / "settings.json"
 DEFAULT_RADIO_VOLUME = 50
 TOKEN = secrets.token_urlsafe(32)
+
+
+def parse_audio_info(reply):
+    """Read source fields from VLC 3 oldrc info, not decoded PCM bitrate."""
+    categories = []
+    fields = None
+    for line in reply.splitlines():
+        if line.startswith("+----["):
+            fields = {}
+            categories.append(fields)
+        elif fields is not None and line.startswith("| ") and ": " in line:
+            key, value = line[2:].split(": ", 1)
+            fields[key.strip()] = value.strip()
+    audio = [fields for fields in categories if fields.get("Type") == "Audio"]
+    if len(audio) != 1:
+        return {"multiple_audio": True} if len(audio) > 1 else {}
+    fields = audio[0]
+    result = {}
+    if fields.get("Codec"):
+        result["codec"] = fields["Codec"]
+    for field, key, pattern in (
+            ("Bitrate", "bitrate_kbps", r"(\d+)\s*kb/s"),
+            ("Sample rate", "sample_rate_hz", r"(\d+)\s*Hz"),
+            ("Bits per sample", "bits_per_sample", r"(\d+)")):
+        match = re.fullmatch(pattern, fields.get(field, ""))
+        if match and int(match.group(1)) > 0:
+            result[key] = int(match.group(1))
+    if "bitrate_kbps" in result:
+        result["bitrate_kind"] = "source"
+    if fields.get("Channels"):
+        result["channels"] = fields["Channels"]
+    return result
+
+
+def parse_stream_bitrate(reply):
+    """A stream throughput estimate, not necessarily the audio ES bitrate."""
+    for name in ("demux", "input"):
+        match = re.search(r"^\|\s*" + name + r" bitrate\s*:\s*(\d+)\s*kb/s",
+                          reply, re.MULTILINE)
+        if match and int(match.group(1)) > 0:
+            return {"bitrate_kbps": int(match.group(1)), "bitrate_kind": name}
+    return {}
 
 
 def validate_station(name, url):
@@ -79,6 +122,9 @@ class Radio:
     def __init__(self):
         self.stations = []
         self.process = None
+        self.playback_id = None
+        self.audio_cache = None
+        self.audio_cache_at = 0.0
         self.current = None
         self.current_playlist = None
         self.queue = []
@@ -301,6 +347,8 @@ class Radio:
         if self.process is not None and self.process.poll() is not None:
             print(f"VLC exited: {self.process.returncode}", flush=True)
             self.process = None
+            self.playback_id = None
+            self.audio_cache = None
             self.current = None
             self.current_playlist = None
             self.queue = []
@@ -318,6 +366,8 @@ class Radio:
                     self.process.kill()
                     self.process.wait()
             self.process = None
+        self.playback_id = None
+        self.audio_cache = None
         self.current = None
         self.current_playlist = None
         self.queue = []
@@ -339,7 +389,7 @@ class Radio:
         return [VLC, "--no-video", "--no-one-instance", "--play-and-exit",
                 "--aout=alsa", "--alsa-audio-device=" + ALSA_DEVICE,
                 "--alsa-gain=" + format(gain, ".9f"), "--no-volume-save",
-                "--no-spdif", "--extraintf=oldrc", "--rc-fake-tty",
+                "--no-spdif", "--stats", "--extraintf=oldrc", "--rc-fake-tty",
                 f"--rc-unix={RC_SOCKET}"]
 
     def play(self, station_id):
@@ -359,6 +409,7 @@ class Radio:
             self.vlc_args() + [station["url"]],
             stdin=subprocess.DEVNULL, cwd=STATE_DIR,
         )
+        self.playback_id = uuid.uuid4().hex
         self.current = station_id
         print(f"VLC started for station {station_id}, pid={self.process.pid}", flush=True)
 
@@ -391,6 +442,7 @@ class Radio:
         except OSError:
             PLAYLIST_FILE.unlink(missing_ok=True)
             raise
+        self.playback_id = uuid.uuid4().hex
         self.queue = [item["id"] for item in tracks]
         self.shuffle, self.repeat = shuffle, repeat
         print(f"VLC playlist started: {len(tracks)} tracks, pid={self.process.pid}", flush=True)
@@ -419,10 +471,58 @@ class Radio:
             raise ValueError("VLC control not ready or no longer running. Refresh and retry.") from exc
         return False
 
+    def rc_query(self, command, marker):
+        # Read-only queries, limited in time and size. Failures must not
+        # interfere with playback or the existing volume/Next controls.
+        deadline = time.monotonic() + 0.6
+        reply = b""
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                conn.settimeout(0.6)
+                conn.connect(str(RC_SOCKET))
+                conn.sendall(command.encode("ascii") + b"\n")
+                while len(reply) < 32768:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    conn.settimeout(remaining)
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    reply += chunk
+                    if marker in reply:
+                        return reply.decode("utf-8", errors="replace")
+                    if b"no input\r\n" in reply or b"Unknown command" in reply:
+                        break
+        except OSError:
+            pass
+        return ""
+
+    def audio_info(self):
+        self.reap()
+        if self.process is None:
+            return {"playback_id": None, "audio": {}}
+        # Share a short-lived result between browsers, avoiding repeated
+        # requests to VLC. No background metadata task is started.
+        if self.audio_cache is not None and time.monotonic() - self.audio_cache_at < 4:
+            return {"playback_id": self.playback_id, "audio": self.audio_cache}
+        audio = parse_audio_info(self.rc_query("info", b"end of stream info ]"))
+        # Radio demux/input throughput can be useful when the source has
+        # no bitrate metadata. For local files it is not a reliable estimate.
+        if audio.get("codec") and "bitrate_kbps" not in audio and self.current:
+            audio.update(parse_stream_bitrate(
+                self.rc_query("stats", b"end of statistical info ]")))
+        self.audio_cache = audio
+        self.audio_cache_at = time.monotonic()
+        self.reap()
+        return {"playback_id": self.playback_id,
+                "audio": audio if self.process is not None else {}}
+
     def next_track(self):
         self.reap()
         if not self.queue or self.process is None:
             raise ValueError("No music playlist is running.")
+        self.audio_cache = None
         if self.rc_command("next"):
             return
         self.reap()
@@ -465,6 +565,7 @@ class Radio:
         self.reap()
         return {"stations": self.stations, "playing": self.current,
                 "audio_device": ALSA_DEVICE, "volume": self.volume,
+                "playback_id": self.playback_id,
                 "playlists": self.playlists, "playing_playlist": self.current_playlist,
                 "music": [{k: item[k] for k in ("id", "name", "size")} for item in self.music],
                 "queue": self.queue, "repeat": self.repeat, "shuffle": self.shuffle,
@@ -536,6 +637,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def do_GET(self):
+        if self.path == "/api/audio-info":
+            with self.server.radio.lock:
+                result = self.server.radio.audio_info()
+            return self.reply(200, result)
         if self.path != "/api/state":
             return self.reply(404, {"error": "Not found."})
         with self.server.radio.lock:
