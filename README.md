@@ -165,6 +165,81 @@ JSON files and music directory, setting ownership to
 `tvbian-player:tvbian-player`, and restarting. Do not copy receiver or
 firmware data.
 
+## Troubleshooting: HDMI audio lost after switching off the receiver
+
+On an H96 Max H313 running TVBian (kernel `6.18.66-tvb-sunxi64`), a
+Yamaha RX-V385 receiver could lose audio after a power cycle even though
+VLC was still receiving the stream. Restarting the player did not help,
+and a direct ALSA speaker test ran without producing sound. The HDMI
+connector reported `connected` but its EDID was empty (0 bytes), and the
+kernel logged `HDMI: Unknown ELD version 0`. Reconnecting the HDMI cable
+restored the 256-byte EDID and audio.
+
+A local EDID override resolved this issue on the tested hardware. This
+is an **optional, hardware-specific workaround**, not a requirement for
+normal installation. Run the following commands as root.
+
+1. With the receiver connected, powered on and working, save its EDID:
+
+   ```sh
+   cat /sys/class/drm/card0-HDMI-A-1/edid > /root/yamaha.edid
+   wc -c /root/yamaha.edid
+   ```
+
+   The tested Yamaha returned 256 bytes. Do not use an empty or invalid
+   EDID. Check the actual connector under `/sys/class/drm/` if the device
+   numbering differs.
+
+2. Check that the kernel exposes the matching debugfs override, then
+   apply the saved EDID temporarily:
+
+   ```sh
+   ls -l /sys/kernel/debug/dri/0/HDMI-A-1/edid_override
+   cat /root/yamaha.edid > /sys/kernel/debug/dri/0/HDMI-A-1/edid_override
+   ```
+
+   Switch the receiver off and on again and verify audio playback.
+   This override is volatile and is lost on reboot.
+
+3. If the test succeeds, make it persistent across service starts using
+   a local systemd drop-in:
+
+   ```sh
+   systemctl edit tvbian_media_player
+   ```
+
+   Add the following above the discard marker in the editor:
+
+   ```ini
+   [Service]
+   ExecStartPre=+/bin/sh -c 'cat /root/yamaha.edid > /sys/kernel/debug/dri/0/HDMI-A-1/edid_override'
+   ```
+
+   The `+` prefix runs only the pre-start command with root privileges;
+   the media player still runs as the unprivileged `tvbian-player` user.
+   The drop-in is preserved by `deploy.sh`. Keep the saved EDID on the
+   local host; it is specific to the connected HDMI equipment.
+
+   ```sh
+   systemctl daemon-reload
+   systemctl restart tvbian_media_player
+   systemctl status tvbian_media_player
+   ```
+
+   Verify audio after a receiver power cycle and again after rebooting
+   the TV box. If the EDID file or debugfs path is unavailable during
+   startup, the pre-start command will fail and the player will not
+   start. Check the journal and adjust or remove the local drop-in.
+
+To undo this workaround, remove only the added `ExecStartPre` setting
+from the local drop-in (or delete that drop-in if it contains nothing
+else), reload systemd and reboot to clear the volatile EDID override.
+If the receiver or HDMI setup changes, capture a fresh EDID.
+
+**Warning:** do not unbind/rebind the `sun8i-dw-hdmi` platform driver as
+a recovery method on the tested TVBian kernel. Unbinding caused a kernel
+hang that required removing power from the TV box.
+
 ## Security and tests
 
 For a trusted local network only: no user authentication or HTTPS is
