@@ -30,6 +30,7 @@ API_PORT = 8765
 VLC = "/usr/bin/cvlc"
 ALSA_DEVICE = os.environ.get("ALSA_DEVICE", "plughw:CARD=sunxihdmi,DEV=0")
 SETTINGS_FILE = STATE_DIR / "settings.json"
+DEFAULT_RADIO_VOLUME = 50
 TOKEN = secrets.token_urlsafe(32)
 
 
@@ -118,6 +119,7 @@ class Radio:
             if not isinstance(self.stations, list):
                 raise ValueError("Invalid radios.json")
             seen = set()
+            migrated = False
             for item in self.stations:
                 if not isinstance(item, dict):
                     raise ValueError("Invalid station")
@@ -125,9 +127,16 @@ class Radio:
                 if not isinstance(item["id"], str) or item["id"] in seen:
                     raise ValueError("Invalid or duplicate station ID")
                 seen.add(item["id"])
+                if "default_volume" not in item:
+                    item["default_volume"] = DEFAULT_RADIO_VOLUME
+                    migrated = True
+                self.validate_volume(item["default_volume"])
+            if migrated:
+                self.save(self.stations)
         else:
             self.save([{"id": uuid.uuid4().hex, "name": "Radio Comercial",
-                        "url": "https://stream-icy.bauermedia.pt/comercial.aac"}])
+                        "url": "https://stream-icy.bauermedia.pt/comercial.aac",
+                        "default_volume": DEFAULT_RADIO_VOLUME}])
 
         self.playlists = []
         if PLAYLISTS_FILE.exists():
@@ -336,9 +345,16 @@ class Radio:
     def play(self, station_id):
         station = self.find(station_id)
         self.reap()
+        initial = station["default_volume"]
         if self.current == station_id and self.process is not None:
+            # Explicit Play restores the preset without interrupting the radio.
+            if self.volume != initial:
+                self.set_volume(initial)
             return
         self.stop()
+        # Apply the preset before opening ALSA so playback starts at the
+        # requested volume, rather than briefly at the previous level.
+        self.set_volume(initial)
         self.process = subprocess.Popen(
             self.vlc_args() + [station["url"]],
             stdin=subprocess.DEVNULL, cwd=STATE_DIR,
@@ -422,6 +438,13 @@ class Radio:
         atomic_json(SETTINGS_FILE, {"volume": value})
         self.volume = value
 
+    def set_radio_volume(self, station_id, value):
+        value = self.validate_volume(value)
+        self.find(station_id)
+        # Editing the preset does not change current audio or global volume.
+        self.save([{**item, "default_volume": value}
+                   if item["id"] == station_id else item for item in self.stations])
+
     def delete_music(self, ids):
         if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
             raise ValueError("Select music files.")
@@ -454,10 +477,11 @@ class Radio:
         if action in ("add", "edit"):
             name, url = validate_station(data.get("name"), data.get("url"))
             if action == "add":
-                self.save(self.stations + [{"id": uuid.uuid4().hex, "name": name, "url": url}])
+                self.save(self.stations + [{"id": uuid.uuid4().hex, "name": name, "url": url,
+                                            "default_volume": DEFAULT_RADIO_VOLUME}])
             else:
                 self.find(station_id)
-                self.save([{"id": station_id, "name": name, "url": url}
+                self.save([{**item, "name": name, "url": url}
                            if item["id"] == station_id else item for item in self.stations])
                 # An edited active station must be explicitly played again.
                 if self.current == station_id:
@@ -489,6 +513,8 @@ class Radio:
             self.stop()
         elif action == "volume":
             self.set_volume(data.get("value"))
+        elif action == "radio_volume":
+            self.set_radio_volume(station_id, data.get("value"))
         else:
             raise ValueError("Unknown action.")
         return self.state()

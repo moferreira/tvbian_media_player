@@ -16,7 +16,13 @@ small{color:#576573}
 #stations label,#music label{display:flex;align-items:center;gap:12px;padding:14px;cursor:pointer;overflow-wrap:anywhere}
 #stations li.empty,#music li.empty{padding:14px;color:#576573}
 input[type=radio],#music input[type=checkbox]{width:20px;height:20px;flex-shrink:0;accent-color:#17619c}
-.station-name{flex:1}
+.station-name{flex:1;min-width:0}
+#stations li:not(.empty){display:flex;align-items:center}
+#stations li>label{flex:1;min-width:0}
+#stations .radio-volume{display:flex;align-items:center;gap:4px;padding-right:14px;flex-shrink:0;color:#576573;font-size:13px}
+#stations .radio-volume input{width:62px;padding:7px 4px;border:1px solid #aeb8c2;border-radius:4px;font:inherit;color:#24313c;background:#fff}
+#stations .radio-volume input:disabled{opacity:.55}
+@media(max-width:480px){#stations .radio-volume{padding-right:8px;gap:2px}#stations .radio-volume input{width:54px}#stations label{gap:7px;padding:12px 8px}}
 .playing{font-size:12px;font-weight:600;color:#19763c}
 .actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
 button{flex:1;min-width:80px;border:1px solid #aeb8c2;background:#f5f7f9;color:#24313c;font:inherit;padding:12px;border-radius:5px;cursor:pointer}
@@ -63,6 +69,7 @@ h2{font-size:20px;margin:18px 0 8px}
 <div class="volume"><label for="volume">Volume: <output id="volume-value">100%</output></label>
 <input type="range" id="volume" min="0" max="100" step="1" value="100" disabled></div>
 <h2>Radios &amp; Playlists</h2>
+<small>Radio defaults (%) — applied when you press Play.</small>
 <ul id="stations" aria-label="Radios and playlists"></ul>
 <div class="actions">
 <button type="button" class="primary" id="play" disabled>Play</button>
@@ -211,6 +218,7 @@ function controls() {
   $("music-stop").disabled = !available || !(state.playing || state.queue.length);
   $("refresh").disabled = !available;
   $("volume").disabled = !available;
+  for (const input of $("stations").querySelectorAll(".radio-volume input")) input.disabled = !available;
 }
 function render() {
   const stations = mediaItems();
@@ -251,6 +259,41 @@ function render() {
       label.append(badge);
     }
     li.append(label);
+    if (station.type === "radio") {
+      // Keep the number field outside the radio-selection label so editing
+      // the preset never selects or starts a different station.
+      const wrapper = document.createElement("span");
+      wrapper.className = "radio-volume";
+      const input = document.createElement("input");
+      input.type = "number";
+      input.min = "0";
+      input.max = "100";
+      input.step = "1";
+      input.required = true;
+      input.value = station.default_volume;
+      input.dataset.station = station.id;
+      input.title = "Default volume: " + station.name;
+      input.setAttribute("aria-label", input.title);
+      input.addEventListener("change", async () => {
+        const value = input.valueAsNumber;
+        if (!input.validity.valid || !Number.isInteger(value)) {
+          input.value = station.default_volume;
+          message("Default volume must be an integer from 0 to 100.", true);
+          return;
+        }
+        if (value === station.default_volume) return;
+        const restoreFocus = document.activeElement === input;
+        const ok = await act({action:"radio_volume",id:station.id,value});
+        if (!ok) input.value = station.default_volume;
+        if (restoreFocus && ok && document.activeElement === document.body) {
+          const updated = Array.from($("stations").querySelectorAll(".radio-volume input"))
+              .find(el => el.dataset.station === station.id);
+          if (updated) updated.focus({preventScroll:true});
+        }
+      });
+      wrapper.append(input, document.createTextNode("%"));
+      li.append(wrapper);
+    }
     list.append(li);
   }
   const active = stations.find(s => s.key === activeKey);

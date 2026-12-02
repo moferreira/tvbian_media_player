@@ -189,7 +189,9 @@ class RadioTests(unittest.TestCase):
         process = MagicMock()
         process.poll.return_value = None
         popen.return_value = process
-        self.app.play(self.app.stations[0]["id"])
+        station = self.app.stations[0]["id"]
+        self.app.set_radio_volume(station, 40)
+        self.app.play(station)
         self.assertIn("--alsa-gain=0.064000000", popen.call_args.args[0])
         with patch.object(self.app, "rc_command", return_value=True) as command:
             state = self.app.action({"action":"volume", "value":50})
@@ -203,6 +205,56 @@ class RadioTests(unittest.TestCase):
         for invalid in (-1, 101, True, 2.5, "50", None):
             with self.assertRaises(ValueError):
                 self.app.set_volume(invalid)
+
+    def test_radio_presets_migrate_and_survive_edit(self):
+        old = {"id": "old", "name": "Old radio", "url": "https://example.com/old"}
+        player.atomic_json(player.STATIONS_FILE, [old])
+        app = player.Radio()
+        self.assertEqual(app.stations[0], {**old, "default_volume": 50})
+        self.assertEqual(json.loads(player.STATIONS_FILE.read_text()), app.stations)
+        app.action({"action":"radio_volume", "id":"old", "value":65})
+        app.action({"action":"edit", "id":"old", "name":"New name",
+                    "url":"https://example.com/new"})
+        app.action({"action":"add", "name":"Another", "url":"https://example.com/another"})
+        self.assertEqual([s["default_volume"] for s in player.Radio().stations], [65, 50])
+        for invalid in (-1, 101, True, 2.5, "50", None):
+            with self.assertRaises(ValueError):
+                app.set_radio_volume("old", invalid)
+        with self.assertRaises(ValueError):
+            app.set_radio_volume("unknown", 50)
+
+    @patch("player.subprocess.Popen")
+    def test_radio_preset_independent_of_live_volume(self, popen):
+        process = MagicMock()
+        process.poll.return_value = None
+        popen.return_value = process
+        first = self.app.stations[0]["id"]
+        self.app.action({"action":"add", "name":"Other", "url":"https://example.com/other"})
+        second = self.app.stations[-1]["id"]
+        self.app.set_radio_volume(first, 35)
+        self.app.set_radio_volume(second, 65)
+        self.app.play(first)
+        self.assertEqual(self.app.state()["volume"], 35)
+        self.assertIn("--alsa-gain=0.042875000", popen.call_args.args[0])
+        with patch.object(self.app, "rc_command", return_value=True) as command:
+            self.app.set_volume(70)
+            self.app.set_radio_volume(first, 40)
+            self.assertEqual(self.app.volume, 70)
+            command.assert_called_once_with("volume 179")
+            self.app.play(first)
+            self.assertEqual(self.app.volume, 40)
+            self.assertEqual(command.call_args.args[0], "volume 102")
+            self.assertEqual(popen.call_count, 1)
+        self.app.play(second)
+        self.assertEqual(self.app.volume, 65)
+        self.assertIn("--alsa-gain=0.274625000", popen.call_args.args[0])
+        self.assertEqual(player.Radio().find(first)["default_volume"], 40)
+        self.assertEqual(player.Radio().find(second)["default_volume"], 65)
+        # Music keeps the current global playback volume.
+        track = self.upload()
+        self.app.play_music([track["id"]])
+        self.assertEqual(self.app.volume, 65)
+        self.assertIn("--alsa-gain=0.274625000", popen.call_args.args[0])
 
     def test_invalid_playlist(self):
         with self.assertRaises(ValueError):

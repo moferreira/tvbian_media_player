@@ -59,7 +59,9 @@ ALSA_DEVICE=plughw:CARD=sunxihdmi,DEV=0
 
 The named card avoids unstable numeric indexes. plughw allows ALSA to
 adapt PCM format and sample rate. VLC uses ALSA software volume (0-100%,
-saved in settings.json; initial 100%), and disables encoded passthrough.
+saved in settings.json; initial 100% before the first Play), and disables
+encoded passthrough. Each radio has its own default volume, initially 50%.
+Existing stations receive this field automatically on first startup.
 Lower the external amplifier volume before initial tests.
 
 ```sh
@@ -79,8 +81,14 @@ and connected sound equipment; the above test is needed on real hardware.
 
 Internet radio management, file upload (audio or audio from video),
 search and multi-selection, named editable playlists, Play, Stop, Next,
-Shuffle, Repeat and software volume. Original files are stored, not
-transcoded. A private UNIX socket controls the local VLC process.
+Shuffle, Repeat and software volume. Each radio row has a numeric
+default-volume field (0-100%, saved immediately in radios.json).
+Play applies that radio's preset and updates the top slider; pressing
+Play again on the currently playing radio restores its preset without
+restarting VLC. Editing a preset never changes the live audio; the top
+slider changes only the current volume, not any radio preset. Playlists
+continue using the current global volume. Original files are stored,
+not transcoded. A private UNIX socket controls the local VLC process.
 Volume changes during playback require VLC to acknowledge the command;
 if still starting, try again. No automatic playback after reboot.
 
