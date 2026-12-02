@@ -92,7 +92,7 @@ class RadioTests(unittest.TestCase):
 
     def test_http_upload_and_token(self):
         server = player.ThreadingHTTPServer(("127.0.0.1", 0), player.Handler)
-        server.player = self.app
+        server.radio = self.app
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
