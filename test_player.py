@@ -41,6 +41,18 @@ class RadioTests(unittest.TestCase):
         with patch.object(player, "PLAYER_NAME", "Living Room"):
             self.assertEqual(self.app.state()["player_name"], "Living Room")
 
+    def test_configured_theme_colors(self):
+        with patch.dict("os.environ", {"TEST_COLOR": "#ABC123"}):
+            self.assertEqual(player.configured_color("TEST_COLOR", "#000000"), "#ABC123")
+        for invalid in ("", "red", "#fff", "#123456; color: red"):
+            with patch.dict("os.environ", {"TEST_COLOR": invalid}):
+                self.assertEqual(player.configured_color("TEST_COLOR", "#000000"), "#000000")
+        with patch.object(player, "PAGE_BACKGROUND_COLOR", "#112233"), \
+                patch.object(player, "PLAYER_BACKGROUND_COLOR", "#ddeeff"):
+            state = self.app.state()
+            self.assertEqual(state["page_background_color"], "#112233")
+            self.assertEqual(state["player_background_color"], "#ddeeff")
+
     def test_existing_radio_format_and_persistence(self):
         old = self.app.stations[0]
         self.app.action({"action":"add", "name":"Test", "url":"https://example.com/player"})

@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Configurable page and player panel background colors; black and light blue by default.
+
 ## [1.0.0] - 2026-12-02
 
 Initial public version.

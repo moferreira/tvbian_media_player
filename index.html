@@ -7,8 +7,9 @@
 <link rel="icon" href="data:,">
 <style>
 *{box-sizing:border-box}
-body{background:#f3f5f7;color:#24313c;font:16px system-ui,sans-serif;margin:0;padding:24px 12px}
-main{max-width:640px;margin:0 auto;background:white;border:1px solid #d5dce2;border-radius:10px;padding:24px}
+:root{--page-background:#000000;--player-background:#e3f2fd}
+body{background:var(--page-background);color:#24313c;font:16px system-ui,sans-serif;margin:0;padding:24px 12px}
+main{max-width:640px;margin:0 auto;background:var(--player-background);border:1px solid #d5dce2;border-radius:10px;padding:24px}
 h1{font-size:26px;margin:0 0 6px}
 small{color:#576573}
 #stations,#music{list-style:none;padding:0;margin:20px 0;border:1px solid #d5dce2;border-radius:6px;overflow:hidden}
@@ -300,6 +301,8 @@ function render() {
   const playerName = state.player_name || "TVBian Media Player";
   $("player-name").textContent = playerName;
   document.title = playerName;
+  document.documentElement.style.setProperty("--page-background", state.page_background_color || "#000000");
+  document.documentElement.style.setProperty("--player-background", state.player_background_color || "#e3f2fd");
   $("audio-device").textContent = state.audio_device;
   $("volume").value = state.volume;
   $("volume-value").textContent = state.volume + "%";

@@ -28,6 +28,12 @@ else
     if ! grep -Eq '^[[:space:]]*DISK_RESERVE_MB[[:space:]]*=' /etc/tvbian_media_player.conf; then
         printf '\n# Minimum free space on the media filesystem (MiB).\nDISK_RESERVE_MB=1024\n' >> /etc/tvbian_media_player.conf
     fi
+    if ! grep -Eq '^[[:space:]]*PAGE_BACKGROUND_COLOR[[:space:]]*=' /etc/tvbian_media_player.conf; then
+        printf '\n# Outer page background color (#RRGGBB).\nPAGE_BACKGROUND_COLOR="#000000"\n' >> /etc/tvbian_media_player.conf
+    fi
+    if ! grep -Eq '^[[:space:]]*PLAYER_BACKGROUND_COLOR[[:space:]]*=' /etc/tvbian_media_player.conf; then
+        printf '\n# Main player panel background color (#RRGGBB).\nPLAYER_BACKGROUND_COLOR="#e3f2fd"\n' >> /etc/tvbian_media_player.conf
+    fi
 fi
 install -d -o tvbian-player -g tvbian-player -m 0750 /var/lib/tvbian_media_player
 install -d -o tvbian-player -g tvbian-player -m 0700 /var/lib/tvbian_media_player/music

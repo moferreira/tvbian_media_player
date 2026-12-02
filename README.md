@@ -1,6 +1,6 @@
 # TVBian Media Player
 
-**Version 1.0.0**
+**Latest stable version: 1.0.0**
 
 A lightweight, headless web-controlled audio player for Linux. Turn a TV
 box or a small computer into a standalone music and internet radio player
@@ -78,6 +78,8 @@ Edit `/etc/tvbian_media_player.conf`:
 PLAYER_NAME="TVBian Media Player"
 ALSA_DEVICE=plughw:CARD=sunxihdmi,DEV=0
 DISK_RESERVE_MB=1024
+PAGE_BACKGROUND_COLOR="#000000"
+PLAYER_BACKGROUND_COLOR="#e3f2fd"
 ```
 
 - **PLAYER_NAME:** page heading and browser title.
@@ -88,6 +90,11 @@ DISK_RESERVE_MB=1024
   media filesystem (1024 MiB = 1 GiB). Uploads are rejected or aborted
   when this reserve would be exceeded. The library displays usable
   storage after subtracting the reserve.
+- **PAGE_BACKGROUND_COLOR:** outer page background, black by default.
+- **PLAYER_BACKGROUND_COLOR:** main player panel, light blue by default.
+  Both colors use quoted six-digit hexadecimal values (`#RRGGBB`).
+  Invalid colors fall back to their defaults. Choose a light panel color
+  to retain contrast with the existing dark text.
 
 Apply changes:
 

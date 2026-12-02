@@ -44,6 +44,18 @@ API_PORT = 8765
 VLC = "/usr/bin/cvlc"
 ALSA_DEVICE = os.environ.get("ALSA_DEVICE", "plughw:CARD=sunxihdmi,DEV=0")
 PLAYER_NAME = os.environ.get("PLAYER_NAME", "").strip() or "TVBian Media Player"
+
+
+def configured_color(name, default):
+    value = os.environ.get(name, default).strip()
+    if re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+        return value
+    print(f"Invalid {name}; using {default}. Expected #RRGGBB.", flush=True)
+    return default
+
+
+PAGE_BACKGROUND_COLOR = configured_color("PAGE_BACKGROUND_COLOR", "#000000")
+PLAYER_BACKGROUND_COLOR = configured_color("PLAYER_BACKGROUND_COLOR", "#e3f2fd")
 SETTINGS_FILE = STATE_DIR / "settings.json"
 DEFAULT_RADIO_VOLUME = 50
 TOKEN = secrets.token_urlsafe(32)
@@ -598,6 +610,8 @@ class Radio:
         return {"stations": self.stations, "playing": self.current,
                 "audio_device": ALSA_DEVICE, "volume": self.volume,
                 "player_name": PLAYER_NAME,
+                "page_background_color": PAGE_BACKGROUND_COLOR,
+                "player_background_color": PLAYER_BACKGROUND_COLOR,
                 "playback_id": self.playback_id,
                 "playlists": self.playlists, "playing_playlist": self.current_playlist,
                 "music": [{k: item[k] for k in ("id", "name", "size")} for item in self.music],
