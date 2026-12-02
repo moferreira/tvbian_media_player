@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Musical style management, filtered music library, style-specific uploads,
+  bulk reclassification and Play All in the current style.
 - Persistent drag-and-drop ordering of radios and playlists, with touch and keyboard support.
 - Configurable page and player panel background colors; black and light blue by default.
 

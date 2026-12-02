@@ -22,6 +22,7 @@ class RadioTests(unittest.TestCase):
                                     SETTINGS_FILE=root / "settings.json",
                                     MUSIC_DIR=root / "music",
                                     MUSIC_FILE=root / "music.json",
+                                    STYLES_FILE=root / "styles.json",
                                     PLAYLISTS_FILE=root / "playlists.json",
                                     MEDIA_ORDER_FILE=root / "media_order.json",
                                     PLAYLIST_FILE=root / "current.m3u8",
@@ -120,6 +121,74 @@ class RadioTests(unittest.TestCase):
         self.assertEqual(len(player.Radio().stations), 2)
         with self.assertRaises(ValueError):
             self.app.action({"action":"add", "name":"Bad", "url":"file:///etc/passwd"})
+
+    def test_style_lifecycle_upload_move_and_playlist_preservation(self):
+        old = self.upload("old.mp3")
+        self.assertIsNone(old["style_id"])
+        self.app.action({"action": "create_style", "name": " Jazz "})
+        jazz = self.app.styles[0]["id"]
+        self.app.create_style("Bossa Nova")
+        bossa = self.app.styles[1]["id"]
+        self.app.upload("jazz.mp3", 3, io.BytesIO(b"abc"), jazz)
+        track = self.app.music[-1]
+        self.app.create_playlist("Dinner", [old["id"], track["id"]])
+        original_playlist = self.app.playlists[0].copy()
+        self.app.action({"action": "move_music", "ids": [old["id"]], "style_id": bossa})
+        self.app.rename_style(bossa, "Brazilian")
+        loaded = player.Radio()
+        self.assertEqual([t["style_id"] for t in loaded.music], [bossa, jazz])
+        self.assertEqual(loaded.styles[1]["name"], "Brazilian")
+        self.assertEqual(loaded.playlists[0], original_playlist)
+        self.app.action({"action": "delete_style", "id": jazz})
+        loaded = player.Radio()
+        self.assertEqual([t["style_id"] for t in loaded.music], [bossa, None])
+        self.assertEqual(loaded.playlists[0], original_playlist)
+        self.assertEqual((player.MUSIC_DIR / track["file"]).read_bytes(), b"abc")
+        self.assertEqual(len(list(player.MUSIC_DIR.iterdir())), 2)
+        self.app.move_music([old["id"]], None)
+        self.assertIsNone(player.Radio().music[0]["style_id"])
+
+    def test_legacy_and_deleted_style_references_are_unclassified(self):
+        track = self.upload()
+        legacy = {key: value for key, value in track.items() if key != "style_id"}
+        player.atomic_json(player.MUSIC_FILE, [legacy])
+        self.assertIsNone(player.Radio().state()["music"][0]["style_id"])
+        player.atomic_json(player.MUSIC_FILE, [{**legacy, "style_id": "missing"}])
+        self.assertIsNone(player.Radio().state()["music"][0]["style_id"])
+
+    def test_style_validation_and_invalid_upload(self):
+        self.app.create_style("Jazz")
+        ident = self.app.styles[0]["id"]
+        for invalid in ("", "jAZZ", "All Music", "Unclassified", "bad\nname", None):
+            with self.assertRaises(ValueError):
+                self.app.create_style(invalid)
+        self.app.create_style("Rock")
+        with self.assertRaises(ValueError):
+            self.app.rename_style(ident, "Rock")
+        source = MagicMock()
+        with self.assertRaises(ValueError):
+            self.app.upload("invalid.mp3", 3, source, "missing")
+        source.read.assert_not_called()
+        track = self.upload()
+        for ids, style in (([track["id"]], "missing"), (["missing"], ident),
+                           ([track["id"], track["id"]], ident), ([], ident)):
+            with self.assertRaises(ValueError):
+                self.app.move_music(ids, style)
+        self.assertIsNone(self.app.music[0]["style_id"])
+
+    def test_upload_style_deleted_during_transfer(self):
+        self.app.create_style("Jazz")
+        ident = self.app.styles[0]["id"]
+        source = MagicMock()
+        def read_and_delete(length):
+            self.app.delete_style(ident)
+            return b"abc"
+        source.read.side_effect = read_and_delete
+        with self.assertRaisesRegex(ValueError, "style no longer exists"):
+            self.app.upload("jazz.mp3", 3, source, ident)
+        self.assertEqual(self.app.music, [])
+        self.assertEqual(list(player.MUSIC_DIR.iterdir()), [])
+        self.assertFalse(self.app.upload_lock.locked())
 
     def test_upload_and_reload(self):
         track = self.upload("Música #1.MP3")
@@ -239,6 +308,14 @@ class RadioTests(unittest.TestCase):
             result = json.load(response)
         self.assertEqual(result["music"][0]["name"], "Música.mp3")
         self.assertEqual(result["music"][0]["size"], 3)
+        self.assertIsNone(result["music"][0]["style_id"])
+        self.app.create_style("Classical")
+        ident = self.app.styles[0]["id"]
+        headers["X-Style-ID"] = ident
+        req = Request(base + "/api/upload", data=b"xyz", headers=headers)
+        with urlopen(req, timeout=3) as response:
+            result = json.load(response)
+        self.assertEqual(result["music"][-1]["style_id"], ident)
 
     @patch("player.socket.socket")
     def test_next_uses_private_control_socket(self, socket_factory):

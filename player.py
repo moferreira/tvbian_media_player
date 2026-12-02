@@ -21,6 +21,7 @@ STATE_DIR = Path(os.environ.get("STATE_DIR", "/var/lib/tvbian_media_player")).re
 STATIONS_FILE = STATE_DIR / "radios.json"
 MUSIC_DIR = STATE_DIR / "music"
 MUSIC_FILE = STATE_DIR / "music.json"
+STYLES_FILE = STATE_DIR / "styles.json"
 PLAYLISTS_FILE = STATE_DIR / "playlists.json"
 MEDIA_ORDER_FILE = STATE_DIR / "media_order.json"
 PLAYLIST_FILE = STATE_DIR / "current.m3u8"
@@ -166,6 +167,23 @@ class Radio:
         MUSIC_DIR.mkdir(mode=0o700, exist_ok=True)
         for temp in MUSIC_DIR.glob(".upload-*.tmp"):
             temp.unlink(missing_ok=True)
+        self.styles = []
+        if STYLES_FILE.exists():
+            records = json.loads(STYLES_FILE.read_text(encoding="utf-8"))
+            if not isinstance(records, list):
+                raise ValueError("Invalid styles.json")
+            seen_ids, seen_names = set(), set()
+            for item in records:
+                if not isinstance(item, dict):
+                    raise ValueError("Invalid musical style")
+                ident, name = item["id"], self.style_name(item["name"])
+                if (not isinstance(ident, str) or not re.fullmatch(r"[0-9a-f]{32}", ident)
+                        or ident in seen_ids or name.casefold() in seen_names):
+                    raise ValueError("Invalid or duplicate musical style")
+                seen_ids.add(ident)
+                seen_names.add(name.casefold())
+                self.styles.append({"id": ident, "name": name})
+        valid_styles = {style["id"] for style in self.styles}
         self.music = []
         if MUSIC_FILE.exists():
             records = json.loads(MUSIC_FILE.read_text(encoding="utf-8"))
@@ -184,7 +202,12 @@ class Radio:
                 seen.add(ident)
                 path = MUSIC_DIR / item["file"]
                 if path.is_file() and not path.is_symlink():
-                    self.music.append(item)
+                    # Old catalogs lack style_id. Deleted/unknown style
+                    # references also become unclassified on reload.
+                    style_id = item.get("style_id")
+                    self.music.append({**item, "style_id": style_id
+                                       if isinstance(style_id, str) and style_id in valid_styles
+                                       else None})
                 else:
                     print(f"Missing media: {name}", flush=True)
         if STATIONS_FILE.exists():
@@ -363,6 +386,75 @@ class Radio:
         if hasattr(self, "media_order"):
             self.sync_media_order()
 
+    @staticmethod
+    def style_name(name):
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120:
+            raise ValueError("Enter a style name (1-120 characters).")
+        name = name.strip()
+        if any(ord(c) < 32 or ord(c) == 127 for c in name):
+            raise ValueError("Invalid style name.")
+        if name.casefold() in ("all music", "unclassified"):
+            raise ValueError("That name is reserved.")
+        return name
+
+    def find_style(self, ident):
+        for style in self.styles:
+            if style["id"] == ident:
+                return style
+        raise ValueError("Musical style no longer exists. Refresh and retry.")
+
+    def validate_style_id(self, ident):
+        if ident is not None:
+            self.find_style(ident)
+        return ident
+
+    def check_style_name(self, name, ident=None):
+        name = self.style_name(name)
+        if any(style["id"] != ident and style["name"].casefold() == name.casefold()
+               for style in self.styles):
+            raise ValueError("A style with that name already exists.")
+        return name
+
+    def save_styles(self, records):
+        atomic_json(STYLES_FILE, records)
+        self.styles = records
+
+    def create_style(self, name):
+        name = self.check_style_name(name)
+        self.save_styles(self.styles + [{"id": uuid.uuid4().hex, "name": name}])
+
+    def rename_style(self, ident, name):
+        self.find_style(ident)
+        name = self.check_style_name(name, ident)
+        self.save_styles([{**style, "name": name} if style["id"] == ident
+                          else style for style in self.styles])
+
+    def delete_style(self, ident):
+        self.find_style(ident)
+        # Commit category removal first. On restart unknown style IDs
+        # are treated as unclassified, even if metadata cleanup failed.
+        self.save_styles([style for style in self.styles if style["id"] != ident])
+        updated = [{**track, "style_id": None} if track.get("style_id") == ident
+                   else track for track in self.music]
+        if updated != self.music:
+            self.music = updated
+            try:
+                self.save_music(updated)
+            except OSError as exc:
+                print(f"Style metadata cleanup deferred: {exc}", flush=True)
+
+    def move_music(self, ids, style_id):
+        self.validate_style_id(style_id)
+        if (not isinstance(ids, list) or not ids
+                or not all(isinstance(ident, str) for ident in ids)
+                or len(set(ids)) != len(ids)):
+            raise ValueError("Select distinct music files.")
+        selected_ids = set(ids)
+        if not selected_ids.issubset({track["id"] for track in self.music}):
+            raise ValueError("A music file no longer exists. Refresh and retry.")
+        self.save_music([{**track, "style_id": style_id} if track["id"] in selected_ids
+                         else track for track in self.music])
+
     def save_music(self, records):
         atomic_json(MUSIC_FILE, records)
         self.music = records
@@ -386,8 +478,10 @@ class Radio:
         if shutil.disk_usage(MUSIC_DIR).free < remaining + DISK_RESERVE:
             raise ValueError(f"Not enough disk space ({DISK_RESERVE // MIB} MiB reserve).")
 
-    def upload(self, name, length, source):
+    def upload(self, name, length, source, style_id=None):
         name, suffix = validate_music_name(name)
+        with self.lock:
+            self.validate_style_id(style_id)
         if not 0 < length <= MAX_UPLOAD:
             raise ValueError("File must be between 1 byte and 1 GiB.")
         if not self.upload_lock.acquire(blocking=False):
@@ -415,10 +509,14 @@ class Radio:
                 # Detect allocation overhead or reduced free space after
                 # flushing; the existing finally block removes partial data.
                 self.require_upload_space(0)
+                # A style may have been deleted from another browser
+                # while the file was being transferred.
+                self.validate_style_id(style_id)
                 os.replace(temp, target)
                 try:
                     self.save_music(self.music + [{"id": ident, "name": name,
-                                                   "file": stored, "size": length}])
+                                                   "file": stored, "size": length,
+                                                   "style_id": style_id}])
                 except Exception:
                     target.unlink(missing_ok=True)
                     raise
@@ -663,7 +761,9 @@ class Radio:
                 "playback_id": self.playback_id,
                 "playlists": self.playlists, "playing_playlist": self.current_playlist,
                 "media_order": self.ordered_media_keys(),
-                "music": [{k: item[k] for k in ("id", "name", "size")} for item in self.music],
+                "styles": self.styles,
+                "music": [{k: item[k] for k in ("id", "name", "size", "style_id")}
+                          for item in self.music],
                 "queue": self.queue, "repeat": self.repeat, "shuffle": self.shuffle,
                 "max_upload": MAX_UPLOAD,
                 "storage": self.storage_info(),
@@ -703,6 +803,16 @@ class Radio:
             self.play_playlist(station_id, data.get("shuffle", False), data.get("repeat", False))
         elif action == "play_music":
             self.play_music(data.get("ids"), data.get("shuffle", False), data.get("repeat", False))
+        elif action == "create_style":
+            self.create_style(data.get("name"))
+        elif action == "rename_style":
+            self.rename_style(station_id, data.get("name"))
+        elif action == "delete_style":
+            self.delete_style(station_id)
+        elif action == "move_music":
+            if "style_id" not in data:
+                raise ValueError("Select a destination style.")
+            self.move_music(data.get("ids"), data["style_id"])
         elif action == "delete_music":
             self.delete_music(data.get("ids"))
         elif action == "next":
@@ -784,7 +894,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(413, {"error": "Maximum file size is 1 GiB."})
             name = unquote(self.headers.get("X-Filename", ""), errors="strict")
             self.request.settimeout(60)
-            result = self.server.radio.upload(name, length, self.rfile)
+            style_id = self.headers.get("X-Style-ID") or None
+            result = self.server.radio.upload(name, length, self.rfile, style_id)
         except (ValueError, UnicodeError) as exc:
             return self.reply(400, {"error": str(exc)})
         except OSError as exc:

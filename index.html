@@ -63,6 +63,10 @@ h2{font-size:20px;margin:18px 0 8px}
 .track-row button{flex:0 0 auto;min-width:42px;padding:8px;font-size:14px}
 #clear-selection{flex:0 1 auto;padding:7px 10px;font-size:14px}
 #music-search{margin:4px 0 8px}
+#style-filter,#style-destination{width:100%;font:inherit;padding:10px;border:1px solid #aeb8c2;border-radius:4px;background:#fff;color:#24313c}
+#style-destination{margin:4px 0 8px}
+.track-style{display:block;color:#576573;font-size:12px;margin-top:3px}
+#upload-style-hint{display:block;margin-top:6px}
 #selection-count{display:block}
 #playlist-message{color:#a52e32;overflow-wrap:anywhere}
 .volume{margin-top:16px}.volume input{display:block;width:100%;margin:8px 0;accent-color:#17619c}
@@ -128,6 +132,14 @@ h2{font-size:20px;margin:18px 0 8px}
 <summary>Music Library</summary>
 <small>Upload audio or video files. Only audio is played through HDMI.</small>
 <div id="storage-info" role="status" style="margin-top:8px;font-size:14px">Available storage: —</div>
+<label for="style-filter" class="search-label">Musical Style</label>
+<select id="style-filter" disabled><option value="all">All Music</option></select>
+<div class="actions">
+<button type="button" id="style-add" disabled>Add Style</button>
+<button type="button" id="style-rename" disabled>Rename Style</button>
+<button type="button" id="style-delete" disabled>Delete Style</button>
+</div>
+<small id="upload-style-hint">Upload destination: Unclassified</small>
 <div class="actions">
 <button type="button" id="upload" disabled>Upload Music</button>
 <button type="button" id="add-to-playlist" disabled>Add to Playlist</button>
@@ -157,6 +169,9 @@ h2{font-size:20px;margin:18px 0 8px}
 <button type="button" id="clear-selection" disabled>Clear selection</button>
 </div>
 <small id="selection-count"></small>
+<select id="style-destination" aria-label="Move selected files to a musical style" disabled>
+<option value="" selected disabled>Move selected to style…</option>
+</select>
 <ul id="music" aria-label="Music library"></ul>
 <div class="actions">
 <button type="button" class="primary" id="music-play" disabled>Play Selected</button>
@@ -177,6 +192,7 @@ let uploadBusy = false;
 let audioTimer = null, audioRevision = 0, audioPending = false;
 let audioPlaybackId = null;
 let mediaDrag = null;
+let styleFilter = "all";
 
 function message(text, error=false) {
   $("message").textContent = text;
@@ -204,9 +220,49 @@ function activeMediaKey() {
   return state.playing ? "radio:"+state.playing :
          state.playing_playlist ? "playlist:"+state.playing_playlist : null;
 }
+function currentStyleId() {
+  return styleFilter === "all" || styleFilter === "unclassified" ? null : styleFilter;
+}
+function styleLabel(id) {
+  return state.styles.find(style => style.id === id)?.name || "Unclassified";
+}
+function styleMusic() {
+  return styleFilter === "all" ? state.music :
+    state.music.filter(track => (track.style_id || null) === currentStyleId());
+}
 function visibleMusic() {
   const query = $("music-search").value.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().trim();
-  return state.music.filter(t => t.name.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().includes(query));
+  return styleMusic().filter(t => t.name.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().includes(query));
+}
+function updateStyleLabels() {
+  $("upload-style-hint").textContent = "Upload destination: " + styleLabel(currentStyleId());
+  $("music-all").textContent = styleFilter === "all" ? "Play All" : "Play All in Style";
+  $("music-all").title = "Play all files in the current style, regardless of search.";
+}
+function renderStyles() {
+  const styles = [...state.styles].sort((a,b) => a.name.localeCompare(b.name, undefined, {sensitivity:"base"}));
+  if (currentStyleId() && !styles.some(style => style.id === styleFilter)) {
+    styleFilter = "all";
+    musicSelected.clear();
+  }
+  const counts = new Map();
+  for (const track of state.music) {
+    const id = track.style_id || null;
+    counts.set(id, (counts.get(id) || 0) + 1);
+  }
+  const filter = $("style-filter");
+  filter.replaceChildren(new Option("All Music (" + state.music.length + ")", "all"),
+                         new Option("Unclassified (" + (counts.get(null) || 0) + ")", "unclassified"));
+  const destination = $("style-destination");
+  const placeholder = new Option("Move selected to style…", "", true, true);
+  placeholder.disabled = true;
+  destination.replaceChildren(placeholder, new Option("Unclassified", "unclassified"));
+  for (const style of styles) {
+    filter.add(new Option(style.name + " (" + (counts.get(style.id) || 0) + ")", style.id));
+    destination.add(new Option(style.name, style.id));
+  }
+  filter.value = styleFilter;
+  updateStyleLabels();
 }
 function selectedTrackIds() {
   return state.music.filter(t => musicSelected.has(t.id)).map(t => t.id);
@@ -224,7 +280,12 @@ function controls() {
   $("upload").disabled = !available || uploadBusy;
   $("music-delete").disabled = !available || !musicSelected.size;
   $("music-play").disabled = !available || !musicSelected.size;
-  $("music-all").disabled = !available || !state.music.length;
+  $("music-all").disabled = !available || !styleMusic().length;
+  $("style-filter").disabled = !available || uploadBusy;
+  $("style-add").disabled = !available || uploadBusy;
+  $("style-rename").disabled = !available || uploadBusy || !currentStyleId();
+  $("style-delete").disabled = !available || uploadBusy || !currentStyleId();
+  $("style-destination").disabled = !available || uploadBusy || !musicSelected.size;
   $("select-all").disabled = !available || !visibleMusic().length;
   $("music-search").disabled = !state;
   $("clear-selection").disabled = !available || !musicSelected.size;
@@ -540,6 +601,7 @@ function render() {
   const active = stations.find(s => s.key === activeKey);
   message(active ? "VLC running: " + active.name :
           state.queue.length ? "Music playlist running." : "Stopped.");
+  renderStyles();
   renderMusic();
   controls();
 }
@@ -565,7 +627,7 @@ function renderStorage(storage) {
 }
 function renderMusic() {
   renderStorage(state.storage);
-  const valid = new Set(state.music.map(t => t.id));
+  const valid = new Set(styleMusic().map(t => t.id));
   for (const id of musicSelected) if (!valid.has(id)) musicSelected.delete(id);
   const list = $("music");
   const visible = visibleMusic();
@@ -576,6 +638,7 @@ function renderMusic() {
     li.textContent = state.music.length ? "No matching files." : "No music files. Use Upload Music.";
     list.append(li);
   }
+  const styleNames = new Map(state.styles.map(style => [style.id, style.name]));
   for (const track of visible) {
     const li = document.createElement("li");
     const label = document.createElement("label");
@@ -591,6 +654,12 @@ function renderMusic() {
     const name = document.createElement("span");
     name.className = "station-name";
     name.textContent = track.name;
+    if (styleFilter === "all") {
+      const style = document.createElement("small");
+      style.className = "track-style";
+      style.textContent = styleNames.get(track.style_id) || "Unclassified";
+      name.append(style);
+    }
     const size = document.createElement("span");
     size.className = "track-size";
     size.textContent = formatSize(track.size);
@@ -620,7 +689,7 @@ function updateSelectAll() {
   const count = visible.filter(t => musicSelected.has(t.id)).length;
   $("select-all").checked = visible.length > 0 && count === visible.length;
   $("select-all").indeterminate = count > 0 && count < visible.length;
-  $("selection-count").textContent = visible.length + "/" + state.music.length +
+  $("selection-count").textContent = visible.length + "/" + styleMusic().length +
     " files shown · " + musicSelected.size + " selected" +
     (musicSelected.size > count ? " (" + (musicSelected.size-count) + " outside search)" : "");
 }
@@ -833,10 +902,77 @@ $("select-all").addEventListener("change", () => {
   renderMusic();
   controls();
 });
+$("style-filter").addEventListener("change", () => {
+  if (!state || busy || mediaDrag || uploadBusy) return;
+  styleFilter = $("style-filter").value;
+  // Avoid accidentally acting on selections from a different style.
+  musicSelected.clear();
+  if (addDraft) closeEditors();
+  updateStyleLabels();
+  renderMusic();
+  controls();
+});
+$("style-add").addEventListener("click", async () => {
+  if (busy || mediaDrag || uploadBusy) return;
+  const name = prompt("New musical style:");
+  if (name === null || !name.trim()) return;
+  if (await act({action:"create_style", name:name.trim()}, true)) {
+    const style = state.styles.find(style => style.name === name.trim());
+    if (style) {
+      styleFilter = style.id;
+      musicSelected.clear();
+      if (addDraft) closeEditors();
+      renderStyles();
+      renderMusic();
+      controls();
+    }
+    musicMessage("Style created.");
+  }
+});
+$("style-rename").addEventListener("click", async () => {
+  const id = currentStyleId();
+  if (!id || busy || mediaDrag || uploadBusy) return;
+  const name = prompt("Rename musical style:", styleLabel(id));
+  if (name === null || !name.trim() || name.trim() === styleLabel(id)) return;
+  if (await act({action:"rename_style", id, name:name.trim()}, true)) musicMessage("Style renamed.");
+});
+$("style-delete").addEventListener("click", async () => {
+  const id = currentStyleId();
+  if (!id || busy || mediaDrag || uploadBusy) return;
+  if (!confirm("Delete style " + styleLabel(id) +
+               "? Its music will become Unclassified. Files and playlists will be kept.")) return;
+  if (await act({action:"delete_style", id}, true)) {
+    styleFilter = "unclassified";
+    musicSelected.clear();
+    if (addDraft) closeEditors();
+    renderStyles();
+    renderMusic();
+    controls();
+    musicMessage("Style deleted. Its files are now Unclassified.");
+  }
+});
+$("style-destination").addEventListener("change", async () => {
+  const value = $("style-destination").value;
+  $("style-destination").value = "";
+  if (!value || busy || mediaDrag || uploadBusy) return;
+  const ids = selectedTrackIds();
+  if (!ids.length) return;
+  const styleId = value === "unclassified" ? null : value;
+  const target = styleLabel(styleId);
+  if (!confirm("Move " + ids.length + " selected file(s) to " + target +
+               "? Playlists will not change.")) return;
+  if (await act({action:"move_music", ids, style_id:styleId}, true)) {
+    musicSelected.clear();
+    if (addDraft) closeEditors();
+    renderMusic();
+    controls();
+    musicMessage(ids.length + " file(s) moved to " + target + ".");
+  }
+});
 $("music-search").addEventListener("input", () => { if (state) { renderMusic(); controls(); } });
 $("clear-selection").addEventListener("click", () => { musicSelected.clear(); renderMusic(); controls(); });
 function playMusic(all) {
-  const ids = state.music.filter(t => all || musicSelected.has(t.id)).map(t => t.id);
+  const ids = (all ? styleMusic() : state.music.filter(t => musicSelected.has(t.id))).map(t => t.id);
   musicMessage("");
   return act({action:"play_music", ids, shuffle:$("shuffle").checked, repeat:$("repeat").checked}, true);
 }
@@ -863,13 +999,14 @@ $("refresh").addEventListener("click", async () => {
   finally { busy = false; controls(); }
 });
 $("upload").addEventListener("click", () => $("music-files").click());
-function uploadFile(file, index, total) {
+function uploadFile(file, index, total, styleId) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/upload");
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
     xhr.setRequestHeader("X-Radio-Token", state.token);
     xhr.setRequestHeader("X-Filename", encodeURIComponent(file.name));
+    if (styleId) xhr.setRequestHeader("X-Style-ID", styleId);
     xhr.upload.onprogress = event => {
       if (event.lengthComputable) {
         $("upload-progress").value = 100 * (index + event.loaded/event.total) / total;
@@ -893,6 +1030,7 @@ $("music-files").addEventListener("change", async () => {
   const files = Array.from($("music-files").files);
   $("music-files").value = "";
   if (!files.length || busy || mediaDrag || uploadBusy) return;
+  const uploadStyleId = currentStyleId();
   uploadBusy = true;
   controls();
   $("upload-progress").hidden = false;
@@ -904,7 +1042,7 @@ $("music-files").addEventListener("change", async () => {
     try {
       if (!file.size || file.size > state.max_upload) throw new Error("File must be between 1 byte and 1 GiB.");
       musicMessage("Uploading " + (i+1) + "/" + files.length + ": " + file.name);
-      const result = await uploadFile(file, i, files.length);
+      const result = await uploadFile(file, i, files.length, uploadStyleId);
       renderStorage(result.storage);
       completed++;
     } catch(e) { errors.push(file.name + ": " + e.message); }

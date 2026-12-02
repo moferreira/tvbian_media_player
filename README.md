@@ -13,6 +13,8 @@ Playback runs on the host and continues when the browser is closed.
 - Internet radio stations with individual, persistent default volumes.
 - Local audio files (including audio from video files), uploads, search,
   named playlists, shuffle, repeat and next track.
+- Musical styles: create, rename, delete, filter and classify files without
+  duplicating or moving their stored contents. Playlists can mix styles.
 - Live source audio information: codec, bitrate, sample rate, bit depth
   and channels, when reported by VLC. Estimated stream bitrates are marked.
 - Software volume control, configurable player name and storage protection.
@@ -113,6 +115,19 @@ not encoded passthrough. Each radio starts with its saved volume
 (default 50%); the main slider adjusts current playback independently.
 No automatic playback after reboot.
 
+## Music Library styles
+
+Select All Music, Unclassified or a named musical style. Add Style
+creates and selects an empty style; Rename Style changes only its name.
+Uploads go to the selected style (All Music uploads are Unclassified).
+Select existing files and use Move selected to style to classify them
+in bulk. Each file belongs to one style or is Unclassified. Changing
+the style filter clears the file selection; search and Select visible
+operate within the selected style. Play All plays the entire current
+style, ignoring filename search (All Music plays the whole library).
+Deleting a style leaves its files Unclassified, without removing files,
+playlist entries or interrupting playback. Playlists remain independent.
+
 ## Operation and maintenance
 
 The original uploaded files are stored without transcoding. The maximum
@@ -142,7 +157,7 @@ git pull
 
 Persistent data is stored in `/var/lib/tvbian_media_player/`:
 `radios.json`, `music.json`, `playlists.json`, `settings.json`,
-`media_order.json` and the `music/` directory. Back up these files and the configuration before
+`media_order.json`, `styles.json` and the `music/` directory. Back up these files and the configuration before
 maintenance. Updates preserve them. Data from the earlier
 [web_radio](https://github.com/moferreira/web_radio) project can be
 imported by stopping the service, copying the radios, music and playlists
